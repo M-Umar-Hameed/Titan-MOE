@@ -81,6 +81,8 @@ What "unchanged answers" means:
 
 - Kernel level: each kernel's output matches the CPU reference on the micro-benchmark tensors. Integer sums must be identical; floating-point results must agree within a relative error of 0.001.
 - End to end: on 5 fixed prompts at temperature 0, the first 50 tokens are identical to the stock build. A later difference is accepted only if a person confirms that it starts at a near-tie between two tokens.
+- Owner ruling, 2026-12-11: a setting that moves expert compute between CPU and GPU (for example the expert cache, step b) may differ inside the first 50 tokens. It counts as lossless if every difference starts at a near-tie and a person has reviewed it. Reason: the baseline itself computes some experts on the CPU, so no run is the one true reference.
+- Owner ruling, 2026-12-11: a setting fails the sweep if free RAM (Available MBytes) drops below 4 GB during the benchmark. Other programs (VibeOps, WSL, editors) share the 32 GB, and paging costs more speed than the setting gains.
 - A kernel that is faster but not bit-exact may ship if it passes both checks. Anything that fails them is a lossy option and goes behind the quality gate.
 
 Non-goals for the first version:
