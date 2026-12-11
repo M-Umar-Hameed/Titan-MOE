@@ -69,6 +69,7 @@ Goals:
 How the gates are measured:
 
 - Both models are always compared at the same R. If the harness fix from step 0.6 lowers R, the 9B baseline is recomputed with the new R, and the gate stays "no worse than the 9B workers".
+- Prompt speed in the gates is the worst of three measurements: a cold 32K prompt, and warm turns of 700 and 3,600 new tokens on a cached 32K prefix. Most real reads are warm turns, and on a model whose experts sit in RAM a small batch can read much slower than a cold prompt (added 2026-12-11 after the final review of the Phase 0 tools).
 - Speeds are measured the way the worker will run, so speculative decoding counts. Drafted tokens are checked against the full model before they are kept, so they do not lower answer quality.
 - The screen is F:\ai-models\benchmark\run_coding_benchmark.py. The replay is the existing bakeoff chain (F:\ai-models\benchmark\bakeoff, results in G:\Github\replay\results-TAG), run alone on the GPU with Sonnet as planner and reviewer.
 
