@@ -72,7 +72,7 @@ test("readCorpus lists and sorts .ts files at the pinned commit", () => {
   const exec = (file, args) => {
     calls.push([file, args]);
     if (args[2] === "ls-tree") return "src/forge/b.ts\nsrc/forge/notes.md\nsrc/forge/a.ts\n";
-    return files[args.at(-1].split(":")[1]];
+    return files[args.at(-1).split(":")[1]];
   };
   const r = readCorpus(exec);
   assert.deepEqual(calls, [

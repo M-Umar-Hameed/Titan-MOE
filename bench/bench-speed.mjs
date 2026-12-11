@@ -78,7 +78,8 @@ export function summaryLines(run, file) {
     `page file MiB: start ${run.pageFileMiB?.start ?? "n/a"}, end ${run.pageFileMiB?.end ?? "n/a"}`,
   ];
   for (const k of MODEL_KEYS) {
-    lines.push(`model time/token ${k}: R4.6 ${f4(run.modelTime[k].r46)}s, R9.3 ${f4(run.modelTime[k].r93)}s`);
+    const t = (x) => (x == null ? "n/a" : `${f4(x)}s`);
+    lines.push(`model time/token ${k}: R4.6 ${t(run.modelTime[k].r46)}, R9.3 ${t(run.modelTime[k].r93)}`);
   }
   if (run.error) lines.push(`error: ${run.error}`);
   return lines;
