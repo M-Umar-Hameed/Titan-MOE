@@ -58,7 +58,7 @@ async function main() {
     for (const size of sizes) {
       const prompt = await buildPrompt(source, size, count, `bench ${label} ${size} ${Date.now()}`);
       const s = summarize((await complete(prompt, gen, false)).timings);
-      cold.push({ size, ...s, cold: checkCold(s.promptTokens, size) });
+      cold.push({ size, ...s, cold: checkCold(s.promptTokens, size), genShort: s.genTokens < gen });
     }
 
     const unique = `bench ${label} warm ${Date.now()}`;
@@ -66,9 +66,13 @@ async function main() {
     const t700Prompt = await buildPrompt(source, 32768 + 700, count, unique);
     const t3600Prompt = await buildPrompt(source, 32768 + 3600, count, unique);
     await complete(base, 1, true);
-    const t700 = summarize((await complete(t700Prompt, gen, true)).timings);
+    const warmRun = async (prompt, expected) => {
+      const s = summarize((await complete(prompt, gen, true)).timings);
+      return { ...s, valid: Math.abs(s.promptTokens - expected) <= 0.1 * expected, genShort: s.genTokens < gen };
+    };
+    const t700 = await warmRun(t700Prompt, 700);
     await complete(base, 1, true);
-    const t3600 = summarize((await complete(t3600Prompt, gen, true)).timings);
+    const t3600 = await warmRun(t3600Prompt, 3600);
 
     const chat = await fetchJson(`${url}/v1/chat/completions`, {
       temperature: 0,
@@ -83,7 +87,7 @@ async function main() {
       }],
     });
 
-    const ref = cold.find((c) => c.size === 32768);
+    const ref = cold.find((c) => c.size === 32768 && c.cold);
     run = {
       label, url, startedAt, cold, warm: { t700, t3600 }, toolCall: toolCallOk(chat),
       ...stopSampler(),
@@ -107,7 +111,7 @@ async function main() {
   console.log([
     `${label} ${url} -> ${file}`,
     "cold (prompt/gen tok/s): " + run.cold.map((c) => `${c.size}: ${f(c.promptTps)}/${f(c.genTps)}`).join(" | "),
-    `warm: +700 ${f(run.warm.t700.promptTps)}/${f(run.warm.t700.genTps)}, +3600 ${f(run.warm.t3600.promptTps)}/${f(run.warm.t3600.genTps)}`,
+    `warm: +700 ${f(run.warm.t700.promptTps)}/${f(run.warm.t700.genTps)}${run.warm.t700.valid ? "" : " INVALID"}, +3600 ${f(run.warm.t3600.promptTps)}/${f(run.warm.t3600.genTps)}${run.warm.t3600.valid ? "" : " INVALID"}`,
     `tool call ok: ${run.toolCall}; invalid (cached) cold sizes: ${bad.length ? bad.join(",") : "none"}`,
     `peak VRAM MiB: ${run.peakVramMiB ?? "n/a"}; min free RAM MiB: ${run.minFreeRamMiB}`,
     `model time/token: R4.6 ${run.modelTime.r46?.toFixed(4) ?? "n/a"}s, R9.3 ${run.modelTime.r93?.toFixed(4) ?? "n/a"}s`,

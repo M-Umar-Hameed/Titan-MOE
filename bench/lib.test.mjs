@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { modelTime, summarize, checkCold, buildPrompt, fetchJson, toolCallOk } from "./lib.mjs";
 
 test("modelTime matches the 9B reference", () => {
@@ -27,4 +28,25 @@ test("toolCallOk", () => {
   const ok = { choices: [{ message: { tool_calls: [{ function: { name: "Read", arguments: "{\"path\":\"a\"}" } }] } }] };
   assert.equal(toolCallOk(ok), true);
   assert.equal(toolCallOk({ choices: [{ message: { content: "hi" } }] }), false);
+});
+
+async function withServer(handler, fn) {
+  const server = http.createServer(handler);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    return await fn(`http://127.0.0.1:${server.address().port}/x`);
+  } finally {
+    server.close();
+  }
+}
+
+test("fetchJson waits for a slow response", async () => {
+  await withServer((req, res) => setTimeout(() => res.end('{"ok":true}'), 1500), async (url) => {
+    assert.deepEqual(await fetchJson(url, { a: 1 }), { ok: true });
+  });
+});
+test("fetchJson rejects a non-JSON 200 body with the URL", async () => {
+  await withServer((req, res) => res.end("not json"), async (url) => {
+    await assert.rejects(fetchJson(url), (e) => e.message.includes(url));
+  });
 });

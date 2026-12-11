@@ -1,3 +1,5 @@
+import http from "node:http";
+
 export const modelTime = (r, promptTps, genTps) => r / promptTps + 1 / genTps;
 
 const tps = (n, ms) => n / (ms / 1000);
@@ -29,19 +31,33 @@ export async function buildPrompt(text, targetTokens, countTokens, uniqueLine) {
   return prompt;
 }
 
-export async function fetchJson(url, body) {
-  let res;
-  try {
-    res = await fetch(url, body === undefined ? {} : {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+export function fetchJson(url, body) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try {
+      u = new URL(url);
+      if (u.protocol !== "http:") throw new Error("only http is supported");
+    } catch (e) {
+      return reject(new Error(`${url} -> ${e.message}`));
+    }
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const headers = payload === null ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(payload) };
+    const req = http.request(u, { method: payload === null ? "GET" : "POST", headers }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("error", (e) => reject(new Error(`${url} -> ${e.code ?? e.message}`)));
+      res.on("end", () => {
+        if (res.statusCode !== 200) return reject(new Error(`${url} -> HTTP ${res.statusCode}`));
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch {
+          reject(new Error(`${url} -> invalid JSON body`));
+        }
+      });
     });
-  } catch (e) {
-    throw new Error(`${url} -> ${e.cause?.code ?? e.message}`);
-  }
-  if (res.status !== 200) throw new Error(`${url} -> HTTP ${res.status}`);
-  return res.json();
+    req.on("error", (e) => reject(new Error(`${url} -> ${e.code ?? e.message}`)));
+    req.end(payload);
+  });
 }
 
 export function toolCallOk(response) {
