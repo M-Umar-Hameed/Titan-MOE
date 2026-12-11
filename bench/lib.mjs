@@ -47,7 +47,10 @@ export function fetchJson(url, body) {
       res.on("data", (c) => chunks.push(c));
       res.on("error", (e) => reject(new Error(`${url} -> ${e.code ?? e.message}`)));
       res.on("end", () => {
-        if (res.statusCode !== 200) return reject(new Error(`${url} -> HTTP ${res.statusCode}`));
+        if (res.statusCode !== 200) {
+          const body = Buffer.concat(chunks).toString("utf8").slice(0, 200);
+          return reject(new Error(`${url} -> HTTP ${res.statusCode}` + (body ? `: ${body}` : "")));
+        }
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         } catch {
@@ -58,6 +61,24 @@ export function fetchJson(url, body) {
     req.on("error", (e) => reject(new Error(`${url} -> ${e.code ?? e.message}`)));
     req.end(payload);
   });
+}
+
+const pair = (p, g) =>
+  p == null ? { r46: null, r93: null } : { r46: modelTime(4.6, p, g), r93: modelTime(9.3, p, g) };
+
+// cold: array of {size, promptTps, genTps, cold}; warm: {t700?, t3600?} of {promptTps, genTps, valid}
+export function modelTimes(cold, warm) {
+  const c = cold.find((x) => x.size === 32768 && x.cold === true);
+  const w7 = warm.t700?.valid === true ? warm.t700 : null;
+  const w36 = warm.t3600?.valid === true ? warm.t3600 : null;
+  const cold32k = pair(c?.promptTps, c?.genTps);
+  const warm700 = pair(w7?.promptTps, w7?.genTps);
+  const warm3600 = pair(w36?.promptTps, w36?.genTps);
+  const worstOf = (key) => {
+    const vals = [cold32k, warm700, warm3600].map((x) => x[key]).filter((v) => v != null);
+    return vals.length ? Math.max(...vals) : null;
+  };
+  return { cold32k, warm700, warm3600, worst: { r46: worstOf("r46"), r93: worstOf("r93") } };
 }
 
 export function toolCallOk(response) {
