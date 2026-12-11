@@ -185,7 +185,7 @@ Why A fits the goal: the part that is missing for old GPUs is kernels and a few 
 
 0.1 Download Qwen4-35B-A3B UD-Q3_K_XL (two shards, 19.4 GB and 11.5 GB) and the DFlash drafter dflash-Qwen4-35B-A3B-Q8_0.gguf (0.43 GB) from unsloth/Qwen4-35B-A3B-GGUF into F:\ai-models\qwen4-35b-a3b\, verified against the published SHA-256 (scripts\download-qwen4.sh). About 2 hours. Needs no GPU. The separate MTP file is not needed: the main file carries the updated MTP head (Hugging Face commit "Official Qwen4 MTP update", 2026-12-07).
 
-0.2 Use the local llama.cpp build 12651 (F:\ai-models\llama.cpp-b12651). It has every flag used below. Fetch scripts/moe-cache-tune.py from the upstream repository at the matching commit. The folder F:\ai-models\llama.cpp stays untouched because the bakeoff chain uses it.
+0.2 Use llama.cpp build 13171 (F:\ai-models\llama.cpp-b13171, commit 88405c1af, prebuilt win-cuda-12.4 with sm_50 code that runs on sm_52). It has every flag used below. (Changed 2026-12-11 from build 12651: the Qwen4 file updated on 2026-12-07 names its pre-tokenizer "qwen4", which only exists upstream from "model: qwen4" #33626, 2026-12-03. Overriding the name to qwen35 would load but tokenize differently, because qwen4 also sets ignore_merges.) Fetch scripts/moe-cache-tune.py from the upstream repository at the matching commit. The folder F:\ai-models\llama.cpp stays untouched because the bakeoff chain uses it.
 
 0.3 Write one end-to-end speed benchmark, bench\bench-speed.mjs, used for every build and setting. It measures:
 
@@ -200,7 +200,7 @@ It writes one JSON file per run to results\.
 
 Then sweep llama.cpp settings one at a time and keep each winner:
 
-- a. Baseline: the old serve-qwen4-35b.cmd command.
+- a. Baseline: the old serve-qwen4-35b.cmd command without `-ot per_layer_token_embd=CPU`. In build 13171 `--fit` aborts when any `-ot` is set, and without the fit the model spills into RAM and pages (4 tok/s, 31 GB RAM). With `--fit on` alone the word table is read lazily from disk and the fit places 41 layers with 25 overflowing expert sets.
 - b. Expert cache: `-cmoe --moe-cache-mib N`, with N and `--moe-cache-cpu-share` from moe-cache-tune.py.
 - c. Prompt chunk size: `-ub` 512, 2048, 4096.
 - d. Speculative decoding: `--spec-type draft-mtp` with the MTP file, `ngram-mod`, and both; draft depth 3, 5 and 7.
@@ -219,7 +219,7 @@ Gate G0: report the numbers and the profile to the owner. If the parity gate alr
 
 ### Phase 1: proof of concept of the module (about 1 week)
 
-1.1 Turn F:\ai-models\titan-moe into a git repository. Pin the llama.cpp source at commit f5e6915c2, the commit of build 12651, and write build.cmd (Visual Studio Build Tools 2022, CUDA 12.9, Ninja, compute capability 5.2). Before any change, the build from source must reproduce the Phase 0 numbers of build 12651 within 5 percent. The pin moves only between phases, and the Phase 0 benchmark is rerun after every move.
+1.1 Turn F:\ai-models\titan-moe into a git repository. Pin the llama.cpp source at commit 88405c1af, the commit of build 13171, and write build.cmd (Visual Studio Build Tools 2022, CUDA 12.9, Ninja, compute capability 5.2). Before any change, the build from source must reproduce the Phase 0 numbers of build 13171 within 5 percent. The pin moves only between phases, and the Phase 0 benchmark is rerun after every move.
 
 1.2 Kernel micro-benchmark in bench\: one program that times a kernel on synthetic tensors of the real sizes (Qwen4 expert and trunk matrices, batch 1 to 8 and 512 to 4096), reports the bytes of weights read per second as a share of the card's 336 GB/s, and checks the output against a CPU reference. First measurements: the stock llama.cpp kernels on this card.
 
@@ -311,7 +311,7 @@ OxCoder finishes its last tickets first. After that the module work has the GPU,
 - The first step after the download is a smoke test, not the sweep.
 - The module gate counts kernels and scheduling together, and every gate needs the owner's go before the next phase.
 - The meaning of "unchanged answers" in section 5.
-- llama.cpp is pinned at the commit of build 12651.
+- llama.cpp is pinned at the commit of build 13171.
 - Implementers do not see third-party kernel source.
 - The repository lives at F:\ai-models\titan-moe and is not pushed.
 - The bakeoff pauses after OxCoder.
