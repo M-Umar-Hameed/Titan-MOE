@@ -26,3 +26,19 @@ The decode graph has 3,213 compute nodes per token. Maxwell gets the GENERIC mat
 1. Remove the per-layer round trip: keep the expert-cache directory on the GPU so the slot map is computed there, and only fall back to the host for misses (or prefetch the next layer's likely experts from the current hidden state). This is a change to the cache scheduling in part 2 of the module.
 2. Maxwell mat-vec kernel for small matrices (fewer, fatter launches; fused gate+up for the 8 active experts).
 3. Prompt reading: fused dequantize in the GEMM, then overlapped expert upload.
+
+## Removing the per-layer round trip (2026-12-13)
+
+Owner ruling of 2026-12-13: test freely, discuss results later. Measurements that led here:
+
+- With patch 0001, generation still had 40 gaps of 100 to 400 us per token (7 ms per token, about 175 us each). Inside them: cudaGraphLaunch 99 us (WDDM), cudaStreamSynchronize 38 us, three cudaMemcpyAsync about 12 us each. The cost is fixed overhead per stop, so making a stop cheaper (option C) has little to give.
+- Upstream already has an in-graph lookup: for ubatches of up to 8 tokens the cache assigns slots and fills misses with GPU kernels, reading missing experts straight from pinned host memory. It switches on only when the experts are in the device's host buffer type (CUDA_Host). With mmap they never are, and `-lm none` would also pin the 11 GB word table (26 GB in total, more than this machine has).
+- Patch 0002 lets `-ot` name host buffer types and keeps an explicit host-buffer override under mmap. With `-ot "\.ffn_(up|down|gate|gate_up)_(ch|)exps=CUDA_Host"` the experts (15.4 GB) are pinned while the word table stays mapped and lazy. The decode graph drops from 42 splits to 2.
+
+Result (run s6-pinned-c6464, sweep6.log): worst model time 0.0856 s (R 4.6) and 0.1262 s (R 9.3), against the 9B gate 0.094 / 0.127. The parity gate passes. Cold 4K / 32K generation 25.1 / 22.1 tok/s, prompt reading unchanged (196 tok/s at 32K: ubatches above 8 tokens still use the old path). Exactness unchanged. Free RAM drops to almost zero while the server runs; the word table pages, and the speed still improves.
+
+Profiling note: nvprof slows the in-graph mode by orders of magnitude (the prompt did not finish in 7 minutes), and nsys needs `--cuda-graph-trace=node`. Use server timings for this mode.
+
+Token-bucket screen with this config: passed, 6 turns, 66 s (OxCoder-9B: 7 turns, 164 s).
+
+Serve command: planner\serve-qwen4-35b.cmd.
