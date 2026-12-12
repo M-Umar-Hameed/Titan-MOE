@@ -1,0 +1,43 @@
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 09650bff6..8540acda9 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -236,6 +236,9 @@ static void parse_tensor_buffer_overrides(const std::string & value, std::vector
+         if (buft) {
+             buft_list[ggml_backend_buft_name(buft)] = buft;
+         }
++        if (auto * host_buft = ggml_backend_dev_host_buffer_type(dev)) {
++            buft_list[ggml_backend_buft_name(host_buft)] = host_buft;
++        }
+     }
+ 
+     for (const auto & override : string_split<std::string>(value, ',')) {
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index ca75d5830..3f777c988 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1384,6 +1384,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+         }
+ 
+         ggml_backend_buffer_type_t buft = nullptr;
++        bool explicit_override = false;
+ 
+         // check overrides
+         if (tensor_buft_overrides) {
+@@ -1402,6 +1403,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+                         }
+                     } else {
+                         buft = overrides->buft;
++                        explicit_override = true;
+                     }
+ 
+                     LLAMA_LOG_DEBUG("tensor %s (%zu MiB %s) buffer type overridden to %s\n",
+@@ -1422,7 +1424,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+ 
+         // avoid using a host buffer when using mmap
+         auto * buft_dev = ggml_backend_buft_get_device(buft);
+-        if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
++        if (use_mmap && !explicit_override && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
+             auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+             if (!cpu_dev) {
+                 throw std::runtime_error("no CPU backend found");
