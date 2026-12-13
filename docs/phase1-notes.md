@@ -57,3 +57,42 @@ Qwen4-35B-A3B on the pinned-experts serve command, worker lane local-oxcoder-9b 
 Minutes exclude 171 min of planner retries on 8a3190e4 (13 "failed plan" results from the Sonnet planner, before the worker ever ran; infrastructure, not the model under test). Probe reply came back empty with model=qwen4-35b-a3b but the lane worked.
 
 Reading: on these 3 tickets the 35B is not better than the 9B workers and takes about 2x the wall time. Its round-1 work phases were 17, 35 and 14 min against 8-10, 32 and 7 min for OxCoder. Three tickets is too small a sample to rank quality; speed is the clear gap.
+
+## Maxwell mat-vec: one warp per row (2026-12-13, patch 0003)
+
+Decode profile (nsys, cold-cache window, results\profile\decode_kern2.py): about 2,800 kernels per token; the batch-1 mat-vecs of the experts (IQ3_S gate/up, Q4_K down, IQ4_XS) took about 10 ms per token at 85 to 100 GB/s. Cause: Maxwell gets the GENERIC parameters, 4 warps split one row's K. On K = 2048 IQ3_S half the threads have no block to work on, and on the K = 512 Q4_K down matrix three of four warps sit idle (the small_k path adds rows but keeps the split). Small IQ types also have small_k switched off on pre-Volta cards.
+
+Patch 0003: on the GENERIC table at batch 1, each warp owns 4 rows and walks the whole K itself; no shared-memory reduction. Each lane plays the lanes of the 4 stock warps in turn and adds their partial sums in the stock order, so results are bit-identical to the stock kernel. Rows past the end of a matrix re-read the last row and are not written.
+
+Micro-benchmark (test-backend-ops perf on the Qwen4 shapes under nvprof, kernel mean, results\micro\bench-mv.sh; absolute times run about 1.4x the in-model times):
+
+| Kernel | stock | patch 0003 |
+|---|---|---|
+| IQ3_S experts gate/up, 512 x 2048 x 8 | 61.9 us | 46.7 us |
+| IQ4_XS experts | 49.6 us | 28.5 us |
+| Q4_K experts down, 2048 x 512 x 8 | 65.1 us | 40.4 us |
+| Q6_K output head | 3,972 us | 2,640 us |
+| Q8_0 small trunk (mixed shapes) | 16.0 us | 15.0 us |
+
+test-backend-ops test on all MUL_MAT / MUL_MAT_ID cases of the Qwen4 op list: 39 OK, 0 FAIL.
+
+Sweep (sweep7.log, run s7-mmvq-warprows4-exact against s6-pinned-c6464):
+
+| | s6 (0001+0002) | s7 (+0003) |
+|---|---|---|
+| worst model time r46 / r93 | 0.0856 / 0.1262 | 0.0809 / 0.1209 |
+| gen tok/s at 4K / 16K / 32K / 48K | 25.1 / 23.7 / 22.1 / 20.1 | 27.9 / 26.1 / 24.1 / 22.2 |
+| warm +700 / +3600 prompt tok/s | 116 / 150 | 118 / 153 |
+| exactness | tie@45, tie@28, tie@4, match, match | same; all 320 tokens and top logprobs identical to s6 |
+
+The worst case is now set by the warm +700 turn (118 tok/s prompt): at R 4.6 prompt reading is about half of the model time.
+
+Rejected variants (same day):
+
+- 2 warps per block, block-wide K split (like Pascal): IQ3_S 51 us, IQ4_XS 39 us, Q4_K 68 us (micro). Superseded.
+- 2 warps x 4 rows per block, K split: IQ3_S 44 us, Q4_K 68 us. Superseded.
+- One warp per row with its own summation order (4 rows per warp): fastest (gen 31.3 tok/s quick check, sweep r46 / r93 0.0801 / 0.1197) but prompt 4 flipped at token 13 (" shown" 0.645 against "." 0.354 in the reference; s6 already had 0.606). Not a near-tie by the G0 rule (top prob >= 0.6), so rejected for the exact variant, which costs about 1 percent.
+- Warp rows 2 / 8 per warp: quick decode 30.9 / 29.3 tok/s against 31.3 for 4.
+- Keeping the 4 virtual-warp partial sums unrolled in registers: 7.4K-line kernel for IQ3_S, no faster than stock (63 us). The patch loops the virtual warps instead.
+
+Profiling notes: nsys with --delay, --capture-range=cudaProfilerApi or launch/start segfaults or drops records here (CUPTI buffers cap at about 96K kernel records); capture from launch with a short --duration instead (results\profile\nsys-steady.sh). nsys also segfaults on test-backend-ops; nvprof works there with GGML_CUDA_DISABLE_GRAPHS=1.

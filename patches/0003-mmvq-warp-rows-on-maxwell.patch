@@ -1,0 +1,190 @@
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index b5ad3f5bb..e7fcf55ea 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -667,7 +667,17 @@ static constexpr __host__ __device__ bool mmvq_two_rows_ncols1(ggml_type type) {
+     }
+ }
+ 
++// Maxwell (no dp4a), batch 1: each warp owns MMVQ_WARP_ROWS rows and walks the whole K row itself.
++// The block-wide split of K left half or more of the threads idle on the K = 512 and 2048 expert matrices.
++#define MMVQ_WARP_ROWS 4
++static constexpr __host__ __device__ bool mmvq_warp_rows(int table_id, int ncols_dst) {
++    return table_id == MMVQ_PARAMETERS_GENERIC && ncols_dst == 1;
++}
++
+ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
++    if (mmvq_warp_rows(table_id, ncols_dst)) {
++        return nwarps*MMVQ_WARP_ROWS;
++    }
+     if (table_id == MMVQ_PARAMETERS_GENERIC || table_id == MMVQ_PARAMETERS_PASCAL_DP4A || table_id == MMVQ_PARAMETERS_GCN || table_id == MMVQ_PARAMETERS_TURING || table_id == MMVQ_PARAMETERS_GB10 || table_id == MMVQ_PARAMETERS_RDNA1) {
+         switch (ncols_dst) {
+             case 1:
+@@ -749,11 +759,16 @@ static __global__ void mul_mat_vec_q(
+     constexpr int nwarps = calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters);
+     constexpr int rows_per_cuda_block = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
++    constexpr bool warp_rows = mmvq_warp_rows(table_id, ncols_dst);
++    constexpr int rpt = warp_rows ? MMVQ_WARP_ROWS : rows_per_cuda_block; // rows per thread group
++    // In warp_rows mode each lane plays the lanes of all nwarps warps of the stock block, so every row's
++    // partial sums are formed and added up in the stock order and the results stay bit-identical.
++    constexpr int nvw = warp_rows ? nwarps : 1;
+ 
+     constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
+ 
+-    const     int tid = warp_size*threadIdx.y + threadIdx.x;
+-    const     int row0 = rows_per_cuda_block*blockIdx.x;
++    const     int tid = warp_rows ? threadIdx.x : warp_size*threadIdx.y + threadIdx.x;
++    const     int row0 = warp_rows ? rows_per_cuda_block*blockIdx.x + rpt*threadIdx.y : rows_per_cuda_block*blockIdx.x;
+     const     int blocks_per_row_x = ncols_x / qk;
+     constexpr int blocks_per_iter = vdr * nwarps*warp_size / qi;
+ 
+@@ -764,6 +779,9 @@ static __global__ void mul_mat_vec_q(
+         dst = fusion.shared_dst;
+         stride_col_dst = fusion.shared_stride_col_dst;
+     }
++    if (warp_rows && uint32_t(row0) >= stride_col_dst) {
++        return;
++    }
+ 
+     uint32_t channel_x;
+     uint32_t channel_y;
+@@ -775,7 +793,7 @@ static __global__ void mul_mat_vec_q(
+         const int32_t id = shared_expert ? 0 : ids[channel_dst];
+         if (id < 0) {
+             // a negative id skips the expert, its rows of the result are zero
+-            if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block && (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < stride_col_dst)) {
++            if ((warp_rows || threadIdx.y == 0) && threadIdx.x < rpt && (rpt == 1 || uint32_t(row0 + threadIdx.x) < stride_col_dst)) {
+                 dst[sample_dst*stride_sample_dst + channel_dst*stride_channel_dst + row0 + threadIdx.x] = 0.0f;
+             }
+             return;
+@@ -829,8 +847,8 @@ static __global__ void mul_mat_vec_q(
+         // 1. Hide latency by prefetching bias, gates and scales here
+         // 2. load only on threads that won't die after partial sum calculation
+         const uint32_t channel_bias = ids ? channel_x : channel_dst;
+-        if (threadIdx.x < rows_per_cuda_block && threadIdx.y == 0 &&
+-            (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < stride_col_dst)) {
++        if (threadIdx.x < rpt && (warp_rows || threadIdx.y == 0) &&
++            (rpt == 1 || uint32_t(row0 + threadIdx.x) < stride_col_dst)) {
+             if (use_bias) {
+                 x_bias = x_bias + sample_dst * stride_sample_dst + channel_bias * stride_channel_dst + row0;
+ #pragma unroll
+@@ -856,18 +874,24 @@ static __global__ void mul_mat_vec_q(
+         }
+     }
+ 
+-    // partial sum for each thread
+-    float tmp[ncols_dst][rows_per_cuda_block] = {{0.0f}};
+-    float tmp_gate[ncols_dst][rows_per_cuda_block] = {{0.0f}};
++    float tmp[ncols_dst][rpt] = {{0.0f}};
++    float tmp_gate[ncols_dst][rpt] = {{0.0f}};
+ 
+     const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
+     const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
+-
+-    for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
++    [[maybe_unused]] const int irow_last = int(stride_col_dst) - 1 - row0;
++
++#pragma unroll 1
++    for (int v = 0; v < nvw; ++v) {
++    const int tidv = tid + v*warp_size;
++    // partial sum for each (virtual) thread
++    float tmpv[ncols_dst][rpt] = {{0.0f}};
++    [[maybe_unused]] float tmpv_gate[ncols_dst][rpt] = {{0.0f}};
++    for (int kbx = tidv / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+         const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
+ 
+         // x block quant index when casting the quants to int
+-        const int kqs = vdr * (tid % (qi/vdr));
++        const int kqs = vdr * (tidv % (qi/vdr));
+ 
+ #if __CUDA_ARCH__ == GGML_CUDA_CC_GB10
+         // start the next iterations' weight loads early
+@@ -877,7 +901,7 @@ static __global__ void mul_mat_vec_q(
+             const int kbx_pf = kbx + pf_dist*blocks_per_iter;
+             if (kbx_pf < blocks_per_row_x) {
+ #pragma unroll
+-                for (int i = 0; i < rows_per_cuda_block; ++i) {
++                for (int i = 0; i < rpt; ++i) {
+                     const size_t off = (size_t)(kbx_offset + i*stride_row_x + kbx_pf) * ggml_cuda_type_traits<type>::bs;
+                     ggml_cuda_prefetch_l2((const char *) vx + off);
+                     if constexpr (has_fusion) {
+@@ -893,27 +917,41 @@ static __global__ void mul_mat_vec_q(
+ #pragma unroll
+         for (int j = 0; j < ncols_dst; ++j) {
+ #pragma unroll
+-            for (int i = 0; i < rows_per_cuda_block; ++i) {
+-                tmp[j][i] += vec_dot_q_cuda(
+-                    vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
++            for (int i = 0; i < rpt; ++i) {
++                // a warp's rows past the end of the matrix re-read its last row; their results are not written
++                const int ir = warp_rows && rpt > 1 ? min(i, irow_last) : i;
++                tmpv[j][i] += vec_dot_q_cuda(
++                    vx, &y[j*stride_col_y + kby], kbx_offset + ir*stride_row_x + kbx, kqs);
+                 if constexpr (has_fusion) {
+                     if (use_gate) {
+-                        tmp_gate[j][i] += vec_dot_q_cuda(
+-                            vgate, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
++                        tmpv_gate[j][i] += vec_dot_q_cuda(
++                            vgate, &y[j*stride_col_y + kby], kbx_offset + ir*stride_row_x + kbx, kqs);
+                     }
+                 }
+             }
+         }
+     }
++#pragma unroll
++    for (int j = 0; j < ncols_dst; ++j) {
++#pragma unroll
++        for (int i = 0; i < rpt; ++i) {
++            tmp[j][i]      = v == 0 ? tmpv[j][i]      : tmp[j][i]      + tmpv[j][i];
++            tmp_gate[j][i] = v == 0 ? tmpv_gate[j][i] : tmp_gate[j][i] + tmpv_gate[j][i];
++        }
++    }
++    }
+ 
+-    __shared__ float tmp_shared[nwarps-1 > 0 ? nwarps-1 : 1][ncols_dst][rows_per_cuda_block][warp_size];
+-    [[maybe_unused]] __shared__ float tmp_shared_gate[(has_fusion && (nwarps-1 > 0)) ? nwarps-1 : 1][ncols_dst][rows_per_cuda_block][warp_size];
++    constexpr int nshared = warp_rows ? 1 : (nwarps-1 > 0 ? nwarps-1 : 1);
++    constexpr int nshared_k = warp_rows ? 0 : nwarps-1; // partial sums still to add from shared memory
++    __shared__ float tmp_shared[nshared][ncols_dst][rpt][warp_size];
++    [[maybe_unused]] __shared__ float tmp_shared_gate[has_fusion ? nshared : 1][ncols_dst][rpt][warp_size];
+ 
++    if constexpr (!warp_rows) {
+     if (threadIdx.y > 0) {
+ #pragma unroll
+         for (int j = 0; j < ncols_dst; ++j) {
+ #pragma unroll
+-            for (int i = 0; i < rows_per_cuda_block; ++i) {
++            for (int i = 0; i < rpt; ++i) {
+                 tmp_shared[threadIdx.y-1][j][i][threadIdx.x] = tmp[j][i];
+                 if constexpr (has_fusion) {
+                     if (use_gate) {
+@@ -927,6 +965,7 @@ static __global__ void mul_mat_vec_q(
+     if (threadIdx.y > 0) {
+         return;
+     }
++    }
+ 
+     dst += sample_dst*stride_sample_dst + channel_dst*stride_channel_dst + row0;
+ 
+@@ -934,9 +973,9 @@ static __global__ void mul_mat_vec_q(
+ #pragma unroll
+     for (int j = 0; j < ncols_dst; ++j) {
+ #pragma unroll
+-        for (int i = 0; i < rows_per_cuda_block; ++i) {
++        for (int i = 0; i < rpt; ++i) {
+ #pragma unroll
+-            for (int l = 0; l < nwarps-1; ++l) {
++            for (int l = 0; l < nshared_k; ++l) {
+                 tmp[j][i] += tmp_shared[l][j][i][threadIdx.x];
+                 if constexpr (has_fusion) {
+                     if (use_gate) {
+@@ -952,7 +991,7 @@ static __global__ void mul_mat_vec_q(
+                 }
+             }
+ 
+-            if (threadIdx.x == i && (rows_per_cuda_block == 1 || uint32_t(row0 + i) < stride_col_dst)) {
++            if (threadIdx.x == i && (rpt == 1 || uint32_t(row0 + i) < stride_col_dst)) {
+                 float result = tmp[j][i];
+                 if constexpr (has_fusion) {
+                     if constexpr (type == GGML_TYPE_NVFP4) {
