@@ -76,3 +76,7 @@ No code was needed, so no patch 0008. G2 accounting: 2e gains 2.9 percent on wor
 - Batch-invariant verification: make the 2-3 token MMVQ paths (trunk and experts) and the delta-net / attention kernels sum in the single-token order, so drafting is bit-reproducible and deeper drafts stop flipping flat tokens.
 - Cheaper verify: patch 0003's warp-rows layout for ncols 2-4 on the dense trunk; MTP 3 then becomes worth retrying.
 - Free VRAM for the cache: the draft context's 160 MiB KV at 64K and 232 MiB compute buffer; a draft ubatch of 256 or sharing the target's compute buffer would return about 300 MiB to the expert cache and recover part of the prompt-speed loss.
+
+## Quality gate for MTP depth 2: paused (2026-12-14 00:45 local)
+
+The 15-ticket replay (tag titan-qwen4-35b-mtp2-15) was paused on the owner's request after 1 of 15 tickets: 8a3190e4 passed in 1 round (about 5 min). 34c479e3 was in progress and was dropped; it reruns from the start. To resume: powershell -NoProfile -ExecutionPolicy Bypass -File F:\ai-models\titan-moe\results\replay15-mtp2.ps1. The harness skips tickets that already have b.json. Until this gate passes, planner/serve-qwen4-35b.cmd carries an option that is not yet quality-gated.
