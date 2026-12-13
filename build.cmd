@@ -12,6 +12,9 @@ if not exist "%ROOT%src\llama.cpp\.git" (
 )
 cd /d "%ROOT%src\llama.cpp"
 git checkout --quiet %PIN% || exit /b 1
+for %%P in ("%ROOT%patches\*.patch") do (
+  git apply -R --check "%%~fP" 2>nul || git apply "%%~fP" || exit /b 1
+)
 rem Web UI assets are fetched by build number; use the release that matches the pin.
 set "HF_UI_VERSION=b13171"
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=52 -DLLAMA_CURL=OFF || exit /b 1
