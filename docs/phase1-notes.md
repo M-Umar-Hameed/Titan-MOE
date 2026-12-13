@@ -223,3 +223,18 @@ Prompt 4 token 20 is the known G0 near-tie (reference " Provide" 0.45 against " 
 Not done: keeping Q resident in the 0006 prompt kernel. A block's Q tile is 64 columns x 256 dims (64 KiB F32, 32 KiB F16); with the 16 KiB K stage and the 16 KiB P buffer it exceeds the 48 KiB of shared memory, and it does not fit in registers either.
 
 build.cmd: the per-patch reverse check failed once 0007 edited a file created by 0006. It now finds the last patch that reverse-applies and applies only the ones after it.
+
+## End-to-end check on patches 0001-0007 (2026-12-13)
+
+Token-bucket screen: PASSED, 5 turns, 47.1 s (0001-0002 build: 6 turns, 65.7 s; MiMo 58 s; OxCoder-9B 164 s). Log: results/screen-titan-p7.log.
+
+3-ticket replay, same lane and Sonnet plan/review as the first replay, tag titan-qwen4-35b-p7-3:
+
+| Ticket | titan 0001-0007 | titan 0001-0002 | OxCoder-9B | OmniCoder-2-9B |
+|---|---|---|---|---|
+| 8a3190e4 | pass, 2 rounds, 14.4 min | pass, 44.0 min | pass, 10.7 min | pass, 9.3 min |
+| 34c479e3 | pass (gate rejected: test files outside plan), 21.2 min | pass (same gate), 53.8 min | pass, 33.0 min | pass, 34.9 min |
+| 0c9a113c | pass, 1 round, 5.3 min | fail (tsc 2), 16.7 min | fail (tsc 2), 8.3 min | pass, 28.0 min |
+| Total | 3/3, 40.9 min | 2/3, 114.5 min | 2/3, 52.0 min | 3/3, 72.2 min |
+
+Minutes exclude planner retries (8 "failed plan" retries on 8a3190e4 again, infrastructure). The work phases are far shorter than in the first replay (8a3190e4 round 1: 3.1 vs 17.4 min), more than the measured kernel gains alone explain, so part of the difference is run-to-run variance in how much the model writes. Three tickets remain a small sample; the result is that the 35B on this build is at least as good as the 9B workers and no longer slower on these tickets.
