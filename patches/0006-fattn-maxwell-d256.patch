@@ -1,0 +1,401 @@
+diff --git a/ggml/src/ggml-cuda/fattn-maxwell.cu b/ggml/src/ggml-cuda/fattn-maxwell.cu
+new file mode 100644
+index 000000000..eaccfed0c
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-maxwell.cu
+@@ -0,0 +1,345 @@
++#include "common.cuh"
++#include "fattn-common.cuh"
++
++// Prompt kernel for Maxwell (no fast FP16, no tensor cores), head size 256, F16 K/V, GQA ratio multiple of 8.
++// A block takes 64 Q columns (8 tokens x the 8 Q heads of one K/V head) and walks the KV cache in chunks of 64.
++// Both matrix products are register-tiled FP32 FMA: KQ 4x4 per thread, VKQ 8 columns x 8 values per thread.
++
++#define FMX_D   256
++#define FMX_NC   64 // Q columns per block
++#define FMX_NKV  64 // KV rows per iteration
++#define FMX_DC   64 // K/Q values per KQ stage
++#define FMX_VC   32 // V rows per VKQ stage
++
++__launch_bounds__(256, 1)
++static __global__ void flash_attn_maxwell_d256(
++        const float2 * Q_ptr,
++        const char   * K_ptr,
++        const char   * V_ptr,
++        const half   * mask_ptr,
++        const float * sinks_ptr,
++        const int   * KV_max_ptr,
++        const int   * KV_rows_ptr,
++        float       * dst,
++        float2      * dst_meta,
++        const float scale,
++        const float max_bias,
++        const float m0,
++        const float m1,
++        const uint32_t n_head_log2,
++        const float logit_softcap,
++        const int32_t ne00, const uint3   ne01, const int32_t ne02, const int32_t ne03,
++                            const int32_t s01,  const int32_t s02,  const int32_t s03,
++        const int32_t ne10, const int32_t ne11, const int32_t ne12, const int32_t ne13,
++                            const int32_t s11,  const int32_t s12,  const int64_t s13,
++                            const int32_t s21,  const int32_t s22,  const int64_t s23,
++                            const int32_t ne31, const int32_t ne32, const int32_t ne33,
++                            const int32_t s31,  const int64_t s32,  const int64_t s33,
++        const fattn_bias_indexed bias) {
++#if defined(FLASH_ATTN_AVAILABLE) && __CUDA_ARCH__ < GGML_CUDA_CC_PASCAL
++    GGML_UNUSED_VARS(sinks_ptr, KV_rows_ptr, max_bias, m0, m1, n_head_log2, logit_softcap,
++        ne00, ne03, ne10, ne12, ne13, ne31, ne32, s13, s23, bias);
++
++    constexpr int ncols2 = 8;
++
++    const int lane = threadIdx.x;
++    const int w    = threadIdx.y;
++    const int tid  = w*32 + lane;
++
++    const int col_Q_0  = blockIdx.x * (FMX_NC/ncols2);
++    const int sequence = blockIdx.z / (ne02/ncols2);
++    const int head0    = blockIdx.z*ncols2 - sequence*ne02;
++    const int gqa_ratio = ne02 / ne12;
++
++    const float * Qf = (const float *) (Q_ptr + s03*sequence + s02*head0);
++    const half2 * K  = (const half2 *) K_ptr + s13*sequence + s12*(head0 / gqa_ratio);
++    const half2 * V  = (const half2 *) V_ptr + s23*sequence + s22*(head0 / gqa_ratio);
++    const half  * maskh = mask_ptr + s33*(sequence % ne33);
++
++    // stage: Q^T and K^T slices [FMX_DC][64] for KQ, then V rows [FMX_VC][256] for VKQ. 48 KiB in total.
++    __shared__ __align__(16) float stage[2*FMX_DC*FMX_NC];
++    __shared__ __align__(16) float Ps[FMX_NKV*FMX_NC];
++    static_assert(2*FMX_DC*FMX_NC == FMX_VC*FMX_D, "bad stage size");
++    float * Qs  = stage;
++    float * Ks  = stage + FMX_DC*FMX_NC;
++    float * Vs  = stage;
++    float * red = stage; // [2][FMX_NC] column maxima / sums of the two KV halves, only while the stage is idle
++
++    // KQ mapping: 16 groups of 4 KV rows x 16 groups of 4 columns.
++    // Lane bits 0, 2, 3 select the KV group and bits 1, 4 the column group, so that every 4 consecutive lanes
++    // read only 2 distinct addresses per LDS.128.
++    const int lk = (lane & 1) | ((lane >> 1) & 6);
++    const int kg = (w & 1)*8 + lk;
++    const int cg = (w >> 1)*4 + (((lane >> 1) & 1) | ((lane >> 3) & 2));
++    // Load mapping for the Q/K stage: one column / KV row per thread, FMX_DC/4 consecutive values.
++    constexpr int ld_n = FMX_DC/4;
++    const int ld_r = tid & 63;
++    const int ld_d = (tid >> 6)*ld_n;
++    const int q_row = fastmodulo(col_Q_0 + ld_r/ncols2, ne01);
++    const float * Q_ld = Qf + int64_t(ld_r % ncols2)*(2*s02) + int64_t(q_row)*(2*s01) + ld_d;
++    const half2 * mask_row = (const half2 *) (maskh + int64_t(fastmodulo(col_Q_0 + cg/2, ne01))*s31);
++
++    // VKQ mapping: 8 columns (one token) x 8 values.
++    const int oc  = (w >> 1)*16 + (lane & 1)*8;
++    const int odv = (w & 1)*128 + (lane >> 1)*4;
++
++    float KQ_max[4];
++    float KQ_sum[4];
++#pragma unroll
++    for (int q = 0; q < 4; ++q) {
++        KQ_max[q] = -FLT_MAX/2.0f;
++        KQ_sum[q] = 0.0f;
++    }
++    float VKQ_max[8];
++    float4 VKQ[8][2];
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        VKQ_max[i] = -FLT_MAX/2.0f;
++        VKQ[i][0] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        VKQ[i][1] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++    }
++
++    ggml_cuda_pdl_sync();
++
++    const int k_VKQ_max = KV_max_ptr ? KV_max_ptr[sequence*gridDim.x + blockIdx.x] : ne11;
++
++    // Global loads for the next stage go to registers while the current stage is computed.
++    constexpr int n_pre_V = FMX_VC*FMX_D/(8*256); // uint4 of V per thread
++    uint4 pre[ld_n/4 + ld_n/8 > n_pre_V ? ld_n/4 + ld_n/8 : n_pre_V];
++    auto load_KQ = [&](const int k_VKQ_0, const int d0) {
++#pragma unroll
++        for (int i = 0; i < ld_n/4; ++i) {
++            pre[i] = __ldg((const uint4 *) (Q_ld + d0) + i);
++        }
++#pragma unroll
++        for (int i = 0; i < ld_n/8; ++i) {
++            pre[ld_n/4 + i] = __ldg((const uint4 *) (K + int64_t(k_VKQ_0 + ld_r)*s11 + (ld_d + d0)/2) + i);
++        }
++    };
++    auto load_V = [&](const int k_VKQ_0, const int v0) {
++#pragma unroll
++        for (int i = 0; i < n_pre_V; ++i) {
++            const int idx = tid + i*256;
++            pre[i] = __ldg((const uint4 *) (V + int64_t(k_VKQ_0 + v0 + idx/32)*s21) + idx % 32);
++        }
++    };
++
++    int k_VKQ_0 = blockIdx.y*FMX_NKV;
++    if (k_VKQ_0 < k_VKQ_max) {
++        load_KQ(k_VKQ_0, 0);
++    }
++    for (; k_VKQ_0 < k_VKQ_max; k_VKQ_0 += gridDim.y*FMX_NKV) {
++        const half2 m01 = mask_row[(k_VKQ_0 + kg*4)/2 + 0];
++        const half2 m23 = mask_row[(k_VKQ_0 + kg*4)/2 + 1];
++
++        float S[4][4];
++#pragma unroll
++        for (int r = 0; r < 4; ++r) {
++#pragma unroll
++            for (int q = 0; q < 4; ++q) {
++                S[r][q] = 0.0f;
++            }
++        }
++
++#pragma unroll 1
++        for (int d0 = 0; d0 < FMX_D; d0 += FMX_DC) {
++            __syncthreads();
++            {
++                const float * qv = (const float *) pre;
++#pragma unroll
++                for (int i = 0; i < ld_n; ++i) {
++                    Qs[(ld_d + i)*FMX_NC + ld_r] = qv[i]*scale;
++                }
++                const half2 * kh = (const half2 *) &pre[ld_n/4];
++#pragma unroll
++                for (int i = 0; i < ld_n/2; ++i) {
++                    const float2 kf = __half22float2(kh[i]);
++                    Ks[(ld_d + 2*i + 0)*FMX_NKV + ld_r] = kf.x;
++                    Ks[(ld_d + 2*i + 1)*FMX_NKV + ld_r] = kf.y;
++                }
++            }
++            __syncthreads();
++            if (d0 + FMX_DC < FMX_D) {
++                load_KQ(k_VKQ_0, d0 + FMX_DC);
++            } else {
++                load_V(k_VKQ_0, 0);
++            }
++
++#pragma unroll 16
++            for (int d = 0; d < FMX_DC; ++d) {
++                const float4 a = *(const float4 *) &Ks[d*FMX_NKV + kg*4];
++                const float4 b = *(const float4 *) &Qs[d*FMX_NC  + cg*4];
++                const float av[4] = {a.x, a.y, a.z, a.w};
++                const float bv[4] = {b.x, b.y, b.z, b.w};
++#pragma unroll
++                for (int r = 0; r < 4; ++r) {
++#pragma unroll
++                    for (int q = 0; q < 4; ++q) {
++                        S[r][q] += av[r]*bv[q];
++                    }
++                }
++            }
++        }
++
++        // Mask, column maxima over the 64 KV rows:
++        const float mv[4] = {__low2float(m01), __high2float(m01), __low2float(m23), __high2float(m23)};
++        float mx[4];
++#pragma unroll
++        for (int q = 0; q < 4; ++q) {
++            mx[q] = -FLT_MAX/2.0f;
++        }
++#pragma unroll
++        for (int r = 0; r < 4; ++r) {
++#pragma unroll
++            for (int q = 0; q < 4; ++q) {
++                S[r][q] += mv[r];
++                mx[q] = fmaxf(mx[q], S[r][q] + FATTN_KQ_MAX_OFFSET);
++            }
++        }
++#pragma unroll
++        for (int q = 0; q < 4; ++q) {
++#pragma unroll
++            for (const int off : {1, 4, 8}) {
++                mx[q] = fmaxf(mx[q], __shfl_xor_sync(0xFFFFFFFF, mx[q], off, 32));
++            }
++        }
++        __syncthreads(); // KQ stage done, red may use it
++        if (lk == 0) {
++            *(float4 *) &red[(w & 1)*FMX_NC + cg*4] = make_float4(mx[0], mx[1], mx[2], mx[3]);
++        }
++        __syncthreads();
++
++#pragma unroll
++        for (int q = 0; q < 4; ++q) {
++            const float KQ_max_new = fmaxf(KQ_max[q], fmaxf(red[cg*4 + q], red[FMX_NC + cg*4 + q]));
++            const float KQ_max_scale = expf(KQ_max[q] - KQ_max_new);
++            KQ_max[q] = KQ_max_new;
++
++            float sum = 0.0f;
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                S[r][q] = expf(S[r][q] - KQ_max_new);
++                sum += S[r][q];
++            }
++            KQ_sum[q] = KQ_sum[q]*KQ_max_scale + sum;
++        }
++#pragma unroll
++        for (int r = 0; r < 4; ++r) {
++            *(float4 *) &Ps[(kg*4 + r)*FMX_NC + cg*4] = make_float4(S[r][0], S[r][1], S[r][2], S[r][3]);
++        }
++        // The VKQ threads track the same maxima for their own columns:
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            const float VKQ_max_new = fmaxf(VKQ_max[i], fmaxf(red[oc + i], red[FMX_NC + oc + i]));
++            const float s = expf(VKQ_max[i] - VKQ_max_new);
++            VKQ_max[i] = VKQ_max_new;
++            VKQ[i][0].x *= s; VKQ[i][0].y *= s; VKQ[i][0].z *= s; VKQ[i][0].w *= s;
++            VKQ[i][1].x *= s; VKQ[i][1].y *= s; VKQ[i][1].z *= s; VKQ[i][1].w *= s;
++        }
++
++#pragma unroll 1
++        for (int v0 = 0; v0 < FMX_NKV; v0 += FMX_VC) {
++            __syncthreads();
++#pragma unroll
++            for (int i = 0; i < n_pre_V; ++i) {
++                const int idx = tid + i*256;
++                const half2 * vh = (const half2 *) &pre[i];
++                const float2 f0 = __half22float2(vh[0]);
++                const float2 f1 = __half22float2(vh[1]);
++                const float2 f2 = __half22float2(vh[2]);
++                const float2 f3 = __half22float2(vh[3]);
++                float4 * dstv = (float4 *) &Vs[(idx/32)*FMX_D + (idx % 32)*8];
++                dstv[0] = make_float4(f0.x, f0.y, f1.x, f1.y);
++                dstv[1] = make_float4(f2.x, f2.y, f3.x, f3.y);
++            }
++            __syncthreads();
++            if (v0 + FMX_VC < FMX_NKV) {
++                load_V(k_VKQ_0, v0 + FMX_VC);
++            } else if (k_VKQ_0 + gridDim.y*FMX_NKV < k_VKQ_max) {
++                load_KQ(k_VKQ_0 + gridDim.y*FMX_NKV, 0);
++            }
++
++#pragma unroll 8
++            for (int k = 0; k < FMX_VC; ++k) {
++                const float4 p0 = *(const float4 *) &Ps[(v0 + k)*FMX_NC + oc + 0];
++                const float4 p1 = *(const float4 *) &Ps[(v0 + k)*FMX_NC + oc + 4];
++                const float4 va = *(const float4 *) &Vs[k*FMX_D + odv];
++                const float4 vb = *(const float4 *) &Vs[k*FMX_D + odv + 64];
++                const float pv[8] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
++#pragma unroll
++                for (int i = 0; i < 8; ++i) {
++                    VKQ[i][0].x += pv[i]*va.x; VKQ[i][0].y += pv[i]*va.y; VKQ[i][0].z += pv[i]*va.z; VKQ[i][0].w += pv[i]*va.w;
++                    VKQ[i][1].x += pv[i]*vb.x; VKQ[i][1].y += pv[i]*vb.y; VKQ[i][1].z += pv[i]*vb.z; VKQ[i][1].w += pv[i]*vb.w;
++                }
++            }
++        }
++    }
++
++    // Column sums over the 16 KV row groups:
++#pragma unroll
++    for (int q = 0; q < 4; ++q) {
++#pragma unroll
++        for (const int off : {1, 4, 8}) {
++            KQ_sum[q] += __shfl_xor_sync(0xFFFFFFFF, KQ_sum[q], off, 32);
++        }
++    }
++    __syncthreads();
++    if (lk == 0) {
++        *(float4 *) &red[(w & 1)*FMX_NC + cg*4] = make_float4(KQ_sum[0], KQ_sum[1], KQ_sum[2], KQ_sum[3]);
++    }
++    __syncthreads();
++
++    const int j = col_Q_0 + oc/ncols2;
++    if (j >= int(ne01.z)) {
++        return;
++    }
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        const float colsum = red[oc + i] + red[FMX_NC + oc + i];
++        const float rowsum = gridDim.y == 1 ? colsum : 1.0f;
++        const int j_dst_unrolled = ((sequence*int(ne01.z) + j)*ne02 + head0 + i)*gridDim.y + blockIdx.y;
++        float4 a = VKQ[i][0];
++        float4 b = VKQ[i][1];
++        a.x = fattn_normalize(a.x, rowsum); a.y = fattn_normalize(a.y, rowsum); a.z = fattn_normalize(a.z, rowsum); a.w = fattn_normalize(a.w, rowsum);
++        b.x = fattn_normalize(b.x, rowsum); b.y = fattn_normalize(b.y, rowsum); b.z = fattn_normalize(b.z, rowsum); b.w = fattn_normalize(b.w, rowsum);
++        *(float4 *) &dst[int64_t(j_dst_unrolled)*FMX_D + odv]      = a;
++        *(float4 *) &dst[int64_t(j_dst_unrolled)*FMX_D + odv + 64] = b;
++        if (gridDim.y != 1 && (lane >> 1) == 0 && (w & 1) == 0) {
++            dst_meta[j_dst_unrolled] = make_float2(VKQ_max[i], colsum);
++        }
++    }
++#else
++    GGML_UNUSED_VARS(Q_ptr, K_ptr, V_ptr, mask_ptr, sinks_ptr, KV_max_ptr, KV_rows_ptr, dst, dst_meta, scale,
++        max_bias, m0, m1, n_head_log2, logit_softcap,
++        ne00, ne01, ne02, ne03, s01, s02, s03,
++        ne10, ne11, ne12, ne13, s11, s12, s13,
++        s21, s22, s23, ne31, ne32, ne33, s31, s32, s33, bias);
++    NO_DEVICE_CODE;
++#endif // defined(FLASH_ATTN_AVAILABLE) && __CUDA_ARCH__ < GGML_CUDA_CC_PASCAL
++}
++
++bool ggml_cuda_flash_attn_ext_maxwell(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * Q    = dst->src[0];
++    const ggml_tensor * K    = dst->src[1];
++    const ggml_tensor * V    = dst->src[2];
++    const ggml_tensor * mask = dst->src[3];
++
++    const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
++    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || cc >= GGML_CUDA_CC_PASCAL) {
++        return false;
++    }
++
++    float params[3];
++    memcpy(params, dst->op_params, sizeof(params)); // scale, max_bias, logit_softcap
++
++    if (Q->ne[0] != FMX_D || V->ne[0] != FMX_D || K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16 ||
++            !mask || mask->ne[2] != 1 || dst->src[4] || dst->src[5] || ggml_flash_attn_ext_bias_is_indexed(dst) ||
++            params[1] != 0.0f || params[2] != 0.0f || (Q->ne[2] / K->ne[2]) % 8 != 0 ||
++            K->ne[1] % FATTN_KQ_STRIDE != 0 || Q->ne[1] < 8) {
++        return false;
++    }
++
++    launch_fattn<FMX_D, FMX_NC/8, 8, half2, half2>
++        (ctx, dst, flash_attn_maxwell_d256, 8, 0, FMX_NKV, true, true, false, false, 32);
++    return true;
++}
+diff --git a/ggml/src/ggml-cuda/fattn-tile.cu b/ggml/src/ggml-cuda/fattn-tile.cu
+index 42b488aca..e92021961 100644
+--- a/ggml/src/ggml-cuda/fattn-tile.cu
++++ b/ggml/src/ggml-cuda/fattn-tile.cu
+@@ -59,7 +59,13 @@ static void ggml_cuda_flash_attn_ext_tile_switch_head_size(ggml_backend_cuda_con
+     }
+ }
+ 
++bool ggml_cuda_flash_attn_ext_maxwell(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
+ void ggml_cuda_flash_attn_ext_tile(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    if (ggml_cuda_flash_attn_ext_maxwell(ctx, dst)) {
++        return;
++    }
++
+     const ggml_tensor * K = dst->src[1];
+     const ggml_tensor * V = dst->src[2];
+ 
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index c3a09a872..b642c58ff 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -16025,6 +16025,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         }
+     }
+ 
++    // Qwen4 full attention: head size 256, 2 K/V heads, GQA ratio 8, prompt batches
++    for (int kv : { 512, 2048, }) {
++        for (int nb : { 7, 8, 9, 33, 75, 700, }) {
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++        }
++    }
++
+     // KV-head counts that do not divide the device count
+     for (int hs : { 128, 256, 512, }) {
+         for (int nh : { 1, 2, 6, }) {
+@@ -17297,6 +17304,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     // Same for the Qwen2.5-VL head size
+     test_cases.emplace_back(new test_flash_attn_ext(80, 80, 16, {1, 1}, 4096, 4096, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+ 
++    // Qwen4 full attention at long context: prompt batches and decode
++    for (int64_t kv : {4096, 32768}) {
++        for (int64_t nb : {1, 8, 64, 700, 2048}) {
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++        }
++    }
++
+     // GCN sparse attention break-even for multiple query tokens.
+     for (int64_t kv : {16384, 32768, 65536}) {
+         for (int64_t nq : {1, 2, 4, 8, 16, 32, 64}) {

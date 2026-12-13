@@ -152,3 +152,40 @@ Each MoE layer of a large batch is three splits (gate, up, down), each uploading
 Kept: patches 0004 (MMQ for MoE on Maxwell) and 0005 (cache copies before uploads). Worst model time 0.0809 / 0.1209 to 0.0724 / 0.1036 (r46 10.5 percent, r93 14.3 percent better); warm +700 prompt 118 to 151 tok/s; cold 32K prompt 198 to 216 tok/s; generation unchanged (27.9 to 28.0 at 4K).
 
 Where the +700 turn at 32K now goes (about 4.6 s): flash attention over 32K about 1.6 s (tile kernel, 2.3 TFLOPS, shared memory bound at head size 256), MMQ experts about 1.0 s, cuBLAS trunk about 0.55 s, uploads 0.68 s at the PCIe limit, the rest small kernels and idle.
+
+## Prompt attention: Maxwell flash-attention kernel for head size 256 (2026-12-13, patch 0006)
+
+New kernel ggml-cuda\fattn-maxwell.cu, called from the tile entry point for cc < 6.0, head size 256, F16 K/V, a mask without a head dimension, GQA ratio a multiple of 8, no sinks / ALiBi / softcap, and 8 or more query tokens. Everything else (decode included) still runs the stock tile kernel. A block takes 64 Q columns (8 tokens x the 8 Q heads of one K/V head) and walks the KV cache in chunks of 64 rows; it uses launch_fattn, so KV splitting, the mask scan and the combine step are the stock ones.
+
+- KQ: 4x4 FP32 register tile per thread over Q^T / K^T stages of 64 dims (K converted to F32 once per stage).
+- Softmax per chunk in registers, column maxima across the block through shared memory; the VKQ threads track the same maxima for their own columns.
+- VKQ: 8 columns x 8 values per thread over V stages of 32 rows.
+- The next stage's global loads go to registers while the current stage is computed; 48 KiB shared memory, 1 block (8 warps, about 200 registers) per SM.
+
+What mattered (test-backend-ops perf, kv 32768 x 700 tokens, stock 161.7 ms):
+
+| Step | ms |
+|---|---|
+| first version: 2 blocks per SM, 128 registers, no prefetch | 144.6 |
+| KQ lane layout with 2 distinct addresses per 4 lanes (LDS.128 measured about 2x cheaper than 4 distinct) | 142.8 |
+| 1 block per SM, no register cap (the KQ loop gets pipelined) | 134.8 |
+| register prefetch of the next stage | 123.7 |
+| 64-dim KQ / 32-row V stages (26 to 15 barriers per chunk), inner loops unrolled 16 / 8 (full unroll overflows the instruction cache: 170 ms) | 120.5 |
+
+Rejected on the way: the same VKQ lane-pair layout gave nothing (123.3 against 123.7); prefetch at 2 blocks per SM spilled (147.6). Isolated loop tests (scratch programs): pure FFMA reaches 6.4 TFLOPS under the 175 W cap; the VKQ loop alone 4.4 TFLOPS, 5.8 without its V loads, so shared memory is the remaining limit. cuBLAS F32 GEMM reaches 3.2 TFLOPS on this card; the new kernel does 3.1 on the 32K x 700 case.
+
+Per shape (us per run, stock / new): 4K x 8: 273 / 197; 4K x 700: 20,319 / 14,114; 4K x 2048: 58,544 / 42,014; 32K x 64: 14,498 / 10,024; 32K x 700: 161,724 / 122,442; 32K x 2048: 473,955 / 387,711. Decode (1 token) unchanged: 561 us at 32K.
+
+test-backend-ops test -o FLASH_ATTN_EXT -p hsk=256: 204/204 OK, including new Qwen4 cases (2 K/V heads, GQA 8, kv 512 / 2048, 7 to 700 tokens) added to the patch.
+
+Sweep (run s11-fa-maxwell against s9):
+
+| | s9 (0001-0005) | s11 (+0006) |
+|---|---|---|
+| worst model time r46 / r93 | 0.0724 / 0.1036 | 0.0683 / 0.0960 |
+| cold prompt tok/s 4K / 16K / 32K / 48K | 272 / 247 / 216 / 192 | 277 / 259 / 231 / 208 |
+| warm +700 / +3600 prompt tok/s | 151 / 163 | 170 / 178 |
+| gen tok/s at 4K / 32K | 28.0 / 23.6 | 28.6 / 24.7 |
+| exactness | tie@45, match, tie@4, tie@20, match | match, match, tie@4, match, tie@41 |
+
+New tie: prompt 5 token 41, reference "Method" 0.390 against "1" 0.382, the new token is the reference's second; allowed by the G0 rule. Kept (r46 5.6 percent, r93 7.3 percent better).
