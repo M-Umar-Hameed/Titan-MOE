@@ -189,3 +189,7 @@ Sweep (run s11-fa-maxwell against s9):
 | exactness | tie@45, match, tie@4, tie@20, match | match, match, tie@4, match, tie@41 |
 
 New tie: prompt 5 token 41, reference "Method" 0.390 against "1" 0.382, the new token is the reference's second; allowed by the G0 rule. Kept (r46 5.6 percent, r93 7.3 percent better).
+
+### Review of patch 0006 (2026-12-13)
+
+Independent review found no Critical or Important defects. 16 extra test-backend-ops cases (multiple sequences, GQA 16 and 24, 3 KV heads, permuted Q/K/V, padded masks, large logits, fully masked rows with mask-scan truncation) passed, the nsys trace confirmed the new kernel, the combine and the mask scan ran, and compute-sanitizer memcheck/racecheck reported 0 errors. Minor, left as is: load_KQ/load_V read K/V 16 bytes at a time while launch_fattn only checks 4-byte row strides; real 256-wide F16 caches have 512-byte multiples, so it cannot trigger in this model. Unrelated finding: the existing Q-head-padding test cases (65/67, pad 3) trip the ggml.c:5535 stride assert, which likely explains the crash of the unfiltered test-backend-ops run.
