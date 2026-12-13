@@ -138,3 +138,17 @@ Sweep (run s9-copies-grouped against s8):
 Kept (r46 2.7 percent, r93 3.6 percent better).
 
 Rejected the same day: flash-attention tile configs for head size 256 at 32K context x 700 tokens (test-backend-ops perf, local case kv=32768, nb=700; stock 160 ms per layer, 2.34 TFLOPS). 512 threads 249 ms, 128 threads x 4 blocks 305 ms, 16 columns per block 221 ms; nbatch_fa 64 or nbatch_K 128 at 32 columns exceed the 48 KiB shared memory and do not build.
+
+## Rejected: prefetching the next experts of a layer on a second stream (2026-12-13)
+
+Each MoE layer of a large batch is three splits (gate, up, down), each uploading its misses (about 60 percent of the experts) and then computing; uploads and compute never overlap. Tried: a 144 MiB staging buffer and a second CUDA stream; at the gate split the up misses are uploaded into staging while gate computes, then copied device to device into the up weight copy at the up split, and the same for down (results\rejected\prefetch-staging-full.diff).
+
+- Issued directly from the copy callback: no gain (3.14 s against 3.12 s at 4K base). nvprof shows the prefetch copies ran before the split's kernels, not beside them: the GPU took the two streams' commands in submission order, and the compute was submitted after the callback.
+- Issued from a thread that waits for the split's uploads, then syncs its own stream (which flushes the WDDM batch): 2.94 s at 4K base (5.6 percent).
+- Sweep s10-prefetch: worst r46 / r93 0.0714 / 0.1015 against 0.0724 / 0.1036 (1.4 / 2.0 percent), warm +700 151 to 156 tok/s, gen at 4K 28.0 to 27.7, exactness unchanged. Below the 2 percent bar on r46 and it costs 144 MiB of VRAM (peak 11,939 of 12,288 MiB). Rejected.
+
+## State after this step
+
+Kept: patches 0004 (MMQ for MoE on Maxwell) and 0005 (cache copies before uploads). Worst model time 0.0809 / 0.1209 to 0.0724 / 0.1036 (r46 10.5 percent, r93 14.3 percent better); warm +700 prompt 118 to 151 tok/s; cold 32K prompt 198 to 216 tok/s; generation unchanged (27.9 to 28.0 at 4K).
+
+Where the +700 turn at 32K now goes (about 4.6 s): flash attention over 32K about 1.6 s (tile kernel, 2.3 TFLOPS, shared memory bound at head size 256), MMQ experts about 1.0 s, cuBLAS trunk about 0.55 s, uploads 0.68 s at the PCIe limit, the rest small kernels and idle.
