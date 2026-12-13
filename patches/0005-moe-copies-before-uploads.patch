@@ -1,0 +1,50 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index c4032dae0..7632270c4 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3258,6 +3258,14 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         st.ids = ids;
+     }
+ 
++    // the uploads are issued after all the copies from the cache: alternating the two kinds of copies leaves the GPU idle between them
++    std::vector<std::pair<size_t, size_t>> uploads; // offset, size
++    auto upload = [&](size_t offset, size_t size) {
++        if (!(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
++            uploads.emplace_back(offset, size);
++        }
++    };
++
+     // group consecutive experts and copy them together
+     for (int64_t first = 0; first < n_expert; ) {
+         if (!st.used[first]) {
+@@ -3277,8 +3285,8 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+                 e++;
+                 continue;
+             }
+-            if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size)) {
+-                ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
++            if (next < e) {
++                upload(next*expert_size, (e - next)*expert_size);
+             }
+             e   += n;
+             next = e;
+@@ -3288,13 +3296,17 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         const size_t offset  = next*expert_size;
+         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
+         const size_t size    = (last + 1 - next)*expert_size + padding;
+-        if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
+-            ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++        if (size > 0) {
++            upload(offset, size);
+         }
+ 
+         first = last + 1;
+     }
+ 
++    for (const auto & [offset, size] : uploads) {
++        ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++    }
++
+     if (lctx->moe_cache) {
+         lctx->moe_cache->flush_uploads(backend);
+     }

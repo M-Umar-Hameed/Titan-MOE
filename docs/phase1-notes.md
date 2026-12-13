@@ -117,3 +117,24 @@ Sweep (sweep7.log, run s8-mmq-maxwell against s7):
 | exactness | tie@45, tie@28, tie@4, match, match | tie@45, match, tie@4, tie@20, match |
 
 Exactness: prompt 1 now matches; prompt 3 ties at token 20, the near-tie already recorded in G0 for KV q8_0 (" Provide" 0.45 against " I" 0.40 in the reference). Allowed by the G0 rule. Worst r46 8 percent better, r93 11 percent. Kept.
+
+## Prompt reading: cache copies before uploads (2026-12-13, patch 0005)
+
+nvprof of the 4K-base +700 turn with patch 0004 (prof-mmq-4k.nvvp): wall 3.41 s, kernels 2.43 s (MMQ experts 1.01 s, cuBLAS trunk 0.54 s, flash attention 0.23 s), uploads 0.68 s at 12.2 GB/s (PCIe 3 x16 limit), idle 0.43 s. results\prompt\gaps.py sorts the idle gaps by what precedes them: 0.28 s of the 0.43 s sat between an upload and a copy from the MoE cache or the reverse (7,800 switches per ubatch, about 35 us each). sched_copy_experts walked each run of used experts and alternated cache copies (device to device) with uploads.
+
+Patch 0005 issues all the cache copies of a weight first and the uploads after, in one batch. Same bytes to the same places, so the results are bit-identical.
+
+- Warm probe at 4K base: +700 turn 3.33 s to 3.12 s (224 tok/s); cold 4K 270 to 278 tok/s.
+
+Sweep (run s9-copies-grouped against s8):
+
+| | s8 (0001-0004) | s9 (+0005) |
+|---|---|---|
+| worst model time r46 / r93 | 0.0744 / 0.1075 | 0.0724 / 0.1036 |
+| cold prompt tok/s 4K / 16K / 32K / 48K | 262 / 238 / 209 / 187 | 273 / 247 / 216 / 192 |
+| warm +700 / +3600 prompt tok/s | 142 / 159 | 151 / 163 |
+| exactness | tie@45, match, tie@4, tie@20, match | same |
+
+Kept (r46 2.7 percent, r93 3.6 percent better).
+
+Rejected the same day: flash-attention tile configs for head size 256 at 32K context x 700 tokens (test-backend-ops perf, local case kv=32768, nb=700; stock 160 ms per layer, 2.34 TFLOPS). 512 threads 249 ms, 128 threads x 4 blocks 305 ms, 16 columns per block 221 ms; nbatch_fa 64 or nbatch_K 128 at 32 columns exceed the 48 KiB shared memory and do not build.
