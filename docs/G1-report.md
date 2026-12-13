@@ -54,15 +54,15 @@ Other measured effects: cold prompt tok/s at 4K / 32K went from 246 / 198 (s7) t
 
 The rule (G0, owner ruling 2026-12-12): a difference is a near-tie when the reference's top two candidates are within 0.08 and the top probability is below 0.6. Reference probabilities are from the step a baseline. In each tie below the new run picked the reference's second candidate.
 
-| Tie | Prompt, token | Reference top 2 | Gap | Seen in |
-|---|---|---|---|---|
+| Prompt, token (0-based) | Reference top 2 | Gap | Seen in |
+|---|---|---|---|
 | Prompt 0, token 45 | " indexing" 0.34 against " negative" 0.30 | 0.04 | G0 stock best through s9 |
 | Prompt 1, token 28 | `")` 0.46 against `"` 0.38 | 0.08 | G0 stock best through s7 |
 | Prompt 2, token 4 | " for" 0.53 against " a" 0.47 | 0.06 | every run |
 | Prompt 3, token 20 | " Provide" 0.45 against " I" 0.40 | 0.05 | KV q8_0 in G0; s8, s9, s12 |
 | Prompt 4, token 41 | "Method" 0.390 against "1" 0.382 | 0.008 | KV q8_0 in G0; s11, s12 |
 
-All five have a top probability under 0.6 and a gap within 0.08, so each passes. The notes label the s11 tie as "prompt 5 token 41" and the s12 tie as "prompt 4 token 20"; those are one-off labelling slips. The sweep strings (position of the tie in the list) and G0 place them at prompt 4 token 41 and prompt 3 token 20, which is what this table uses.
+All five have a top probability under 0.6 and a gap within 0.08, so each passes. Prompts are numbered from 0 here, matching the position in the sweep exactness string; docs/phase1-notes.md numbers them from 1, so its "prompt 5 token 41" and "prompt 4 token 20" are the same ties.
 
 Not accepted: a variant of patch 0003 with its own summation order flipped prompt 4 at token 13 (" shown" 0.645 against "." 0.354 in the reference). The top probability is at least 0.6, so it is not a near-tie and the variant was rejected in favour of the bit-identical one. Patches 0003 and 0005 are bit-identical to the preceding build.
 
