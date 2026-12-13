@@ -110,3 +110,9 @@ Caveats:
 - Decode: small-matrix mat-vec is latency-bound (14 us per call); fused gate+up for the active experts and fewer launches are the next kernel levers. The reachable floor for decode attention at 32K is about 351 us and 0007 reaches 354 us, so attention is at the copy limit.
 - Expert-aware draft checking (verify only drafts whose experts are already in VRAM) remains the speculative-decoding lead from G0.
 - Tooling notes: nvprof slows the in-graph mode by orders of magnitude; nsys needs `--cuda-graph-trace=node`; the unfiltered test-backend-ops run crashes on Q-head-padding cases (ggml.c:5535 stride assert), unrelated to the patches.
+
+## Addendum (2026-12-13, after the first draft)
+
+- Old-GPU build: patches 0001-0007 compile cleanly for CMAKE_CUDA_ARCHITECTURES=50;52;60;61 (results/build-arch.cmd, log results/build-arch.log). Only sm_52 was run; the new kernels dispatch only below cc 6.0, so Pascal runs stock paths except where upstream already enables them.
+- 10 tok/s rule at 16K: s12 generation at 16K is 27.4 tok/s, and the token-bucket screen (tool calls) passed in 5 turns, 47.1 s. Met.
+- 15-ticket quality gate: started on the 0001-0007 build, tag titan-qwen4-35b-p7-15; results will be added here.
