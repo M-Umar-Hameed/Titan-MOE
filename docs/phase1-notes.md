@@ -96,3 +96,24 @@ Rejected variants (same day):
 - Keeping the 4 virtual-warp partial sums unrolled in registers: 7.4K-line kernel for IQ3_S, no faster than stock (63 us). The patch loops the virtual warps instead.
 
 Profiling notes: nsys with --delay, --capture-range=cudaProfilerApi or launch/start segfaults or drops records here (CUPTI buffers cap at about 96K kernel records); capture from launch with a short --duration instead (results\profile\nsys-steady.sh). nsys also segfaults on test-backend-ops; nvprof works there with GGML_CUDA_DISABLE_GRAPHS=1.
+
+## Prompt reading: MMQ for the experts on Maxwell (2026-12-13, patch 0004)
+
+Warm-turn probe (results\prompt\warm.py, run.sh): cache a base prompt, then send base + 700 tokens. At a 4K base the +700 turn took 4.22 s (166 tok/s); at a 32K base 5.98 s, so about 1.75 s of the sweep's warm turn is attention over the 32K context. nvprof of the 4K-base turn (prof-4k.nvvp, an.py): wall 4.30 s, kernels 3.04 s, uploads 0.68 s (7.8 GiB, no overlap), about 0.7 s idle. The experts dominate: every expert with more than 8 tokens is dequantized to F32 and multiplied with cuBLAS one at a time (sgemm_32x32 0.61 s for 10.8K calls, dequantize IQ3_S / Q4_K / IQ4_XS 0.69 s), plus a host sync per MUL_MAT_ID to sort the ids.
+
+Upstream already routes MoE batches through MMQ on Pascal without dp4a ("faster even without native dp4a", TODO for older cards). The pascal_older MMQ config compiles for sm_52 with the software dp4a. Patch 0004 lowers that gate to cc 5.0, only for MUL_MAT_ID; dense matmuls keep dequantize + cuBLAS. MMQ quantizes the activations to Q8_1 like the batch-1 mat-vec already does in generation.
+
+- Warm probe at 4K base: +700 turn 4.22 s to 3.33 s (166 to 210 tok/s); cold 4K 258 to 270 tok/s.
+- test-backend-ops test: Qwen4 op list MUL_MAT / MUL_MAT_ID all OK (same set as before; the run still segfaults at exit), built-in MUL_MAT_ID 1520 OK, 0 FAIL.
+
+Sweep (sweep7.log, run s8-mmq-maxwell against s7):
+
+| | s7 (0001-0003) | s8 (+0004) |
+|---|---|---|
+| worst model time r46 / r93 | 0.0809 / 0.1209 | 0.0744 / 0.1075 |
+| cold prompt tok/s 4K / 16K / 32K / 48K | 246 / 224 / 198 / 178 | 262 / 238 / 209 / 187 |
+| warm +700 / +3600 prompt tok/s | 118 / 153 | 142 / 159 |
+| gen tok/s at 4K / 32K | 27.9 / 24.1 | 27.8 / 24.2 |
+| exactness | tie@45, tie@28, tie@4, match, match | tie@45, match, tie@4, tie@20, match |
+
+Exactness: prompt 1 now matches; prompt 3 ties at token 20, the near-tie already recorded in G0 for KV q8_0 (" Provide" 0.45 against " I" 0.40 in the reference). Allowed by the G0 rule. Worst r46 8 percent better, r93 11 percent. Kept.
