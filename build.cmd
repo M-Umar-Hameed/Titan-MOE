@@ -12,8 +12,13 @@ if not exist "%ROOT%src\llama.cpp\.git" (
 )
 cd /d "%ROOT%src\llama.cpp"
 git checkout --quiet %PIN% || exit /b 1
-for %%P in ("%ROOT%patches\*.patch") do (
-  git apply -R --check "%%~fP" 2>nul || git apply "%%~fP" || exit /b 1
+rem Patches stack (later ones may edit files of earlier ones): find the last one applied, apply the rest.
+set "LAST="
+for /f "delims=" %%P in ('dir /b /o-n "%ROOT%patches\*.patch"') do (
+  if not defined LAST git apply -R --check "%ROOT%patches\%%P" 2>nul && set "LAST=%%P"
+)
+for /f "delims=" %%P in ('dir /b /on "%ROOT%patches\*.patch"') do (
+  if "%%P" GTR "%LAST%" git apply "%ROOT%patches\%%P" || exit /b 1
 )
 rem Web UI assets are fetched by build number; use the release that matches the pin.
 set "HF_UI_VERSION=b13171"
