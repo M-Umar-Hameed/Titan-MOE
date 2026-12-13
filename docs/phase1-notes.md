@@ -42,3 +42,18 @@ Profiling note: nvprof slows the in-graph mode by orders of magnitude (the promp
 Token-bucket screen with this config: passed, 6 turns, 66 s (OxCoder-9B: 7 turns, 164 s).
 
 Serve command: planner\serve-qwen4-35b.cmd.
+
+## 3-ticket replay (2026-12-13)
+
+Qwen4-35B-A3B on the pinned-experts serve command, worker lane local-oxcoder-9b (relay config unchanged), Sonnet plans and reviews. Hidden-test score against the same tickets from the 15-ticket bakeoff:
+
+| Ticket | titan qwen4-35b | OxCoder-9B | OmniCoder-2-9B |
+|---|---|---|---|
+| 8a3190e4 | pass, 2 rounds, 44.0 min | pass, 1 round, 10.7 min | pass, 1 round, 9.3 min |
+| 34c479e3 | pass (harness rejected: gate, files outside plan), 2 rounds, 53.8 min | pass, 33.0 min | pass, 34.9 min |
+| 0c9a113c | fail (tsc 2 errors, tests pass), 16.7 min | fail (tsc 2), 8.3 min | pass, 28.0 min |
+| Total | 2/3, 114.5 min | 2/3, 52.0 min | 3/3, 72.2 min |
+
+Minutes exclude 171 min of planner retries on 8a3190e4 (13 "failed plan" results from the Sonnet planner, before the worker ever ran; infrastructure, not the model under test). Probe reply came back empty with model=qwen4-35b-a3b but the lane worked.
+
+Reading: on these 3 tickets the 35B is not better than the 9B workers and takes about 2x the wall time. Its round-1 work phases were 17, 35 and 14 min against 8-10, 32 and 7 min for OxCoder. Three tickets is too small a sample to rank quality; speed is the clear gap.
