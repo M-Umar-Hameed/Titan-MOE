@@ -193,3 +193,33 @@ New tie: prompt 5 token 41, reference "Method" 0.390 against "1" 0.382, the new 
 ### Review of patch 0006 (2026-12-13)
 
 Independent review found no Critical or Important defects. 16 extra test-backend-ops cases (multiple sequences, GQA 16 and 24, 3 KV heads, permuted Q/K/V, padded masks, large logits, fully masked rows with mask-scan truncation) passed, the nsys trace confirmed the new kernel, the combine and the mask scan ran, and compute-sanitizer memcheck/racecheck reported 0 errors. Minor, left as is: load_KQ/load_V read K/V 16 bytes at a time while launch_fattn only checks 4-byte row strides; real 256-wide F16 caches have 512-byte multiples, so it cannot trigger in this model. Unrelated finding: the existing Q-head-padding test cases (65/67, pad 3) trip the ggml.c:5535 stride assert, which likely explains the crash of the unfiltered test-backend-ops run.
+
+## Decode attention: Maxwell kernel for 1 to 7 tokens (2026-12-13, patch 0007)
+
+Decode used the stock tile kernel: 548.6 us per attention layer at 32K (test-backend-ops perf, 2 K/V heads, GQA 8), about 120 GB/s on 64 MiB of K/V. The reachable floor is about 351 us at 191 GB/s.
+
+New kernel flash_attn_maxwell_d256_dec in fattn-maxwell.cu, behind the 0006 entry point for fewer than 8 query tokens (same conditions: head size 256, F16 K/V, GQA multiple of 8, a mask without a head dimension, no sinks / ALiBi / softcap, KV length a multiple of 256). The dispatch now also requires 16-byte strides on Q/K/V for both kernels (the minor item from the 0006 review).
+
+- A block takes one token and the 8 Q heads of one K/V head, so every K/V row is read once for 8 heads. 4 warps, 2 blocks per SM; launch_fattn splits the KV cache across blocks and combines them with the stock kernel.
+- A lane holds 8 of the 256 dims: one 16-byte load per K or V row, Q for 8 heads and 8 x 8 accumulators in registers.
+- Each warp walks its own 32-row tiles with its own softmax state, so the main loop has no block barriers. The KQ dot products are summed across the warp with 9 shuffles per row (the lanes halve the heads they carry at each step). The tile softmax runs with lane = row, and the warps combine through shared memory at the end.
+
+Micro (us per run, stock / new): kv 4096: 88.1 / 77.0; kv 32768: 548.6 / 354.0 (190 GB/s, at the copy limit).
+
+test-backend-ops test -o FLASH_ATTN_EXT -p hsk=256: 228/228 OK. 23 new cases were added to the patch: GQA 8 and 16, kv 256 / 768 / 4096 / 32768, 1, 2 and 7 tokens, 3 K/V heads, 2 sequences (mask scan path), permuted Q/K/V, large logits. The random mask has fully masked 128-column blocks.
+
+Sweep (run s12-fa-decode against s11):
+
+| | s11 (0001-0006) | s12 (+0007) |
+|---|---|---|
+| worst model time r46 / r93 | 0.0683 / 0.0960 | 0.0660 / 0.0936 |
+| gen tok/s at 4K / 16K / 32K / 48K | 28.6 / 26.7 / 24.7 / 22.7 | 28.8 / 27.4 / 25.9 / 24.4 |
+| warm +700 / +3600 gen tok/s | 24.2 / 23.9 | 25.7 / 25.3 |
+| cold prompt tok/s 32K, warm +700 prompt | 231 / 170 | 231 / 170 |
+| exactness | match, match, tie@4, match, tie@41 | match, match, tie@4, tie@20, tie@41 |
+
+Prompt 4 token 20 is the known G0 near-tie (reference " Provide" 0.45 against " I" 0.40, also seen in s8 / s9); allowed. Kept: r46 3.4 percent better, gen 4.9 percent at 32K and 7.4 percent at 48K.
+
+Not done: keeping Q resident in the 0006 prompt kernel. A block's Q tile is 64 columns x 256 dims (64 KiB F32, 32 KiB F16); with the 16 KiB K stage and the 16 KiB P buffer it exceeds the 48 KiB of shared memory, and it does not fit in registers either.
+
+build.cmd: the per-patch reverse check failed once 0007 edited a file created by 0006. It now finds the last patch that reverse-applies and applies only the ones after it.

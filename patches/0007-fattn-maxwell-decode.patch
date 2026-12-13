@@ -1,0 +1,306 @@
+diff --git a/ggml/src/ggml-cuda/fattn-maxwell.cu b/ggml/src/ggml-cuda/fattn-maxwell.cu
+index eaccfed0c..d9c183272 100644
+--- a/ggml/src/ggml-cuda/fattn-maxwell.cu
++++ b/ggml/src/ggml-cuda/fattn-maxwell.cu
+@@ -318,6 +318,253 @@ static __global__ void flash_attn_maxwell_d256(
+ #endif // defined(FLASH_ATTN_AVAILABLE) && __CUDA_ARCH__ < GGML_CUDA_CC_PASCAL
+ }
+ 
++// Decode kernel (1 to 7 tokens): a block takes one token and the 8 Q heads of one K/V head, so K/V is read once
++// for all 8 heads. Each warp walks its own tiles of FMXV_T KV rows with its own softmax state; a lane holds 8 of
++// the 256 dims of every row (one 16-byte load) and of the 8 Q heads and outputs. The warps are combined at the end.
++#define FMXV_NW 4
++#define FMXV_T 32
++
++__launch_bounds__(FMXV_NW*32, 2)
++static __global__ void flash_attn_maxwell_d256_dec(
++        const float2 * Q_ptr,
++        const char   * K_ptr,
++        const char   * V_ptr,
++        const half   * mask_ptr,
++        const float * sinks_ptr,
++        const int   * KV_max_ptr,
++        const int   * KV_rows_ptr,
++        float       * dst,
++        float2      * dst_meta,
++        const float scale,
++        const float max_bias,
++        const float m0,
++        const float m1,
++        const uint32_t n_head_log2,
++        const float logit_softcap,
++        const int32_t ne00, const uint3   ne01, const int32_t ne02, const int32_t ne03,
++                            const int32_t s01,  const int32_t s02,  const int32_t s03,
++        const int32_t ne10, const int32_t ne11, const int32_t ne12, const int32_t ne13,
++                            const int32_t s11,  const int32_t s12,  const int64_t s13,
++                            const int32_t s21,  const int32_t s22,  const int64_t s23,
++                            const int32_t ne31, const int32_t ne32, const int32_t ne33,
++                            const int32_t s31,  const int64_t s32,  const int64_t s33,
++        const fattn_bias_indexed bias) {
++#if defined(FLASH_ATTN_AVAILABLE) && __CUDA_ARCH__ < GGML_CUDA_CC_PASCAL
++    GGML_UNUSED_VARS(sinks_ptr, KV_rows_ptr, max_bias, m0, m1, n_head_log2, logit_softcap,
++        ne00, ne03, ne10, ne13, ne31, ne32, s32, bias);
++
++    constexpr int ncols2 = 8;
++    constexpr int nbatch = FMXV_NW*FMXV_T;
++
++    const int lane = threadIdx.x;
++    const int w    = threadIdx.y;
++
++    const int j         = blockIdx.x;
++    const int sequence  = blockIdx.z / (ne02/ncols2);
++    const int head0     = blockIdx.z*ncols2 - sequence*ne02;
++    const int gqa_ratio = ne02 / ne12;
++
++    const float * Qf = (const float *) (Q_ptr + s03*sequence + s02*head0 + s01*j) + lane*8;
++    const uint4 * K  = (const uint4 *) ((const half2 *) K_ptr + s13*sequence + s12*(head0 / gqa_ratio)) + lane;
++    const uint4 * V  = (const uint4 *) ((const half2 *) V_ptr + s23*sequence + s22*(head0 / gqa_ratio)) + lane;
++    const half  * maskh = mask_ptr + s33*(sequence % ne33) + int64_t(j)*s31;
++    const int sK = s11/4; // uint4 per row, the dispatch checks 16-byte strides
++    const int sV = s21/4;
++
++    __shared__ __align__(16) float  SP[FMXV_NW][FMXV_T*ncols2]; // per warp: scores, then probabilities
++    __shared__ __align__(16) float4 red[FMXV_NW][ncols2][FMX_D/4];
++    __shared__ float2 meta[FMXV_NW][ncols2];
++    float * Sw = SP[w];
++
++    float q[ncols2][8];
++#pragma unroll
++    for (int h = 0; h < ncols2; ++h) {
++        const float4 a = *(const float4 *) (Qf + int64_t(h)*(2*s02) + 0);
++        const float4 b = *(const float4 *) (Qf + int64_t(h)*(2*s02) + 4);
++        q[h][0] = a.x*scale; q[h][1] = a.y*scale; q[h][2] = a.z*scale; q[h][3] = a.w*scale;
++        q[h][4] = b.x*scale; q[h][5] = b.y*scale; q[h][6] = b.z*scale; q[h][7] = b.w*scale;
++    }
++
++    float acc[ncols2][8];
++    float kq_max[ncols2];
++    float kq_sum[ncols2]; // per lane, reduced at the end
++#pragma unroll
++    for (int h = 0; h < ncols2; ++h) {
++        kq_max[h] = -FLT_MAX/2.0f;
++        kq_sum[h] = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            acc[h][i] = 0.0f;
++        }
++    }
++
++    ggml_cuda_pdl_sync();
++
++    const int k_max = KV_max_ptr ? KV_max_ptr[sequence*gridDim.x + blockIdx.x] : ne11;
++
++    const bool b4 = lane & 16;
++    const bool b3 = lane & 8;
++    const bool b2 = lane & 4;
++
++    for (int k0 = blockIdx.y*nbatch + w*FMXV_T; k0 < k_max; k0 += gridDim.y*nbatch) {
++        const float mlane = __half2float(maskh[k0 + lane]);
++
++#pragma unroll 8
++        for (int r = 0; r < FMXV_T; ++r) {
++            const uint4 kr = __ldg(K + int64_t(k0 + r)*sK);
++            const float2 k0f = __half22float2(*(const half2 *) &kr.x);
++            const float2 k1f = __half22float2(*(const half2 *) &kr.y);
++            const float2 k2f = __half22float2(*(const half2 *) &kr.z);
++            const float2 k3f = __half22float2(*(const half2 *) &kr.w);
++            const float kf[8] = {k0f.x, k0f.y, k1f.x, k1f.y, k2f.x, k2f.y, k3f.x, k3f.y};
++            float v[ncols2];
++#pragma unroll
++            for (int h = 0; h < ncols2; ++h) {
++                v[h] = 0.0f;
++#pragma unroll
++                for (int i = 0; i < 8; ++i) {
++                    v[h] += q[h][i]*kf[i];
++                }
++            }
++            // Sum over the 32 lanes, halving the number of heads per lane at each step: lane l ends with head l/4.
++            float a[4];
++#pragma unroll
++            for (int i = 0; i < 4; ++i) {
++                const float send = b4 ? v[i] : v[i + 4];
++                a[i] = (b4 ? v[i + 4] : v[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 16, 32);
++            }
++            float c[2];
++#pragma unroll
++            for (int i = 0; i < 2; ++i) {
++                const float send = b3 ? a[i] : a[i + 2];
++                c[i] = (b3 ? a[i + 2] : a[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 8, 32);
++            }
++            float d = (b2 ? c[1] : c[0]) + __shfl_xor_sync(0xFFFFFFFF, b2 ? c[0] : c[1], 4, 32);
++            d += __shfl_xor_sync(0xFFFFFFFF, d, 2, 32);
++            d += __shfl_xor_sync(0xFFFFFFFF, d, 1, 32);
++            if ((lane & 3) == 0) {
++                Sw[r*ncols2 + lane/4] = d;
++            }
++        }
++        __syncwarp();
++
++        // Softmax over the tile, lane = KV row:
++        {
++            const float4 s0 = *(const float4 *) &Sw[lane*ncols2 + 0];
++            const float4 s1 = *(const float4 *) &Sw[lane*ncols2 + 4];
++            float s[ncols2] = {s0.x, s0.y, s0.z, s0.w, s1.x, s1.y, s1.z, s1.w};
++#pragma unroll
++            for (int h = 0; h < ncols2; ++h) {
++                s[h] += mlane;
++                float mx = s[h] + FATTN_KQ_MAX_OFFSET;
++#pragma unroll
++                for (int off = 16; off > 0; off >>= 1) {
++                    mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFF, mx, off, 32));
++                }
++                const float max_new = fmaxf(kq_max[h], mx);
++                const float ms = expf(kq_max[h] - max_new);
++                kq_max[h] = max_new;
++                s[h] = expf(s[h] - max_new);
++                kq_sum[h] = kq_sum[h]*ms + s[h];
++#pragma unroll
++                for (int i = 0; i < 8; ++i) {
++                    acc[h][i] *= ms;
++                }
++            }
++            __syncwarp();
++            *(float4 *) &Sw[lane*ncols2 + 0] = make_float4(s[0], s[1], s[2], s[3]);
++            *(float4 *) &Sw[lane*ncols2 + 4] = make_float4(s[4], s[5], s[6], s[7]);
++        }
++        __syncwarp();
++
++#pragma unroll 8
++        for (int r = 0; r < FMXV_T; ++r) {
++            const uint4 vr = __ldg(V + int64_t(k0 + r)*sV);
++            const float2 v0f = __half22float2(*(const half2 *) &vr.x);
++            const float2 v1f = __half22float2(*(const half2 *) &vr.y);
++            const float2 v2f = __half22float2(*(const half2 *) &vr.z);
++            const float2 v3f = __half22float2(*(const half2 *) &vr.w);
++            const float vf[8] = {v0f.x, v0f.y, v1f.x, v1f.y, v2f.x, v2f.y, v3f.x, v3f.y};
++            const float4 p0 = *(const float4 *) &Sw[r*ncols2 + 0];
++            const float4 p1 = *(const float4 *) &Sw[r*ncols2 + 4];
++            const float p[ncols2] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
++#pragma unroll
++            for (int h = 0; h < ncols2; ++h) {
++#pragma unroll
++                for (int i = 0; i < 8; ++i) {
++                    acc[h][i] += p[h]*vf[i];
++                }
++            }
++        }
++        __syncwarp();
++    }
++
++    // Combine the warps:
++#pragma unroll
++    for (int h = 0; h < ncols2; ++h) {
++#pragma unroll
++        for (int off = 16; off > 0; off >>= 1) {
++            kq_sum[h] += __shfl_xor_sync(0xFFFFFFFF, kq_sum[h], off, 32);
++        }
++    }
++    if (lane == 0) {
++#pragma unroll
++        for (int h = 0; h < ncols2; ++h) {
++            meta[w][h] = make_float2(kq_max[h], kq_sum[h]);
++        }
++    }
++    __syncthreads();
++#pragma unroll
++    for (int h = 0; h < ncols2; ++h) {
++        float M = meta[0][h].x;
++#pragma unroll
++        for (int ww = 1; ww < FMXV_NW; ++ww) {
++            M = fmaxf(M, meta[ww][h].x);
++        }
++        const float f = expf(kq_max[h] - M);
++        red[w][h][lane*2 + 0] = make_float4(acc[h][0]*f, acc[h][1]*f, acc[h][2]*f, acc[h][3]*f);
++        red[w][h][lane*2 + 1] = make_float4(acc[h][4]*f, acc[h][5]*f, acc[h][6]*f, acc[h][7]*f);
++    }
++    __syncthreads();
++
++    const int tid = w*32 + lane;
++#pragma unroll
++    for (int i = 0; i < ncols2*FMX_D/4/(FMXV_NW*32); ++i) {
++        const int idx = tid + i*(FMXV_NW*32);
++        const int h   = idx / (FMX_D/4);
++        const int d4  = idx % (FMX_D/4);
++        float M = meta[0][h].x;
++#pragma unroll
++        for (int ww = 1; ww < FMXV_NW; ++ww) {
++            M = fmaxf(M, meta[ww][h].x);
++        }
++        float4 o = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        float sum = 0.0f;
++#pragma unroll
++        for (int ww = 0; ww < FMXV_NW; ++ww) {
++            const float4 t = red[ww][h][d4];
++            o.x += t.x; o.y += t.y; o.z += t.z; o.w += t.w;
++            sum += meta[ww][h].y*expf(meta[ww][h].x - M);
++        }
++        const float rowsum = gridDim.y == 1 ? sum : 1.0f;
++        o.x = fattn_normalize(o.x, rowsum); o.y = fattn_normalize(o.y, rowsum);
++        o.z = fattn_normalize(o.z, rowsum); o.w = fattn_normalize(o.w, rowsum);
++        const int j_dst_unrolled = ((sequence*int(ne01.z) + j)*ne02 + head0 + h)*gridDim.y + blockIdx.y;
++        *(float4 *) &dst[int64_t(j_dst_unrolled)*FMX_D + d4*4] = o;
++        if (gridDim.y != 1 && d4 == 0) {
++            dst_meta[j_dst_unrolled] = make_float2(M, sum);
++        }
++    }
++#else
++    GGML_UNUSED_VARS(Q_ptr, K_ptr, V_ptr, mask_ptr, sinks_ptr, KV_max_ptr, KV_rows_ptr, dst, dst_meta, scale,
++        max_bias, m0, m1, n_head_log2, logit_softcap,
++        ne00, ne01, ne02, ne03, s01, s02, s03,
++        ne10, ne11, ne12, ne13, s11, s12, s13,
++        s21, s22, s23, ne31, ne32, ne33, s31, s32, s33, bias);
++    NO_DEVICE_CODE;
++#endif // defined(FLASH_ATTN_AVAILABLE) && __CUDA_ARCH__ < GGML_CUDA_CC_PASCAL
++}
++
+ bool ggml_cuda_flash_attn_ext_maxwell(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const ggml_tensor * Q    = dst->src[0];
+     const ggml_tensor * K    = dst->src[1];
+@@ -335,9 +582,22 @@ bool ggml_cuda_flash_attn_ext_maxwell(ggml_backend_cuda_context & ctx, ggml_tens
+     if (Q->ne[0] != FMX_D || V->ne[0] != FMX_D || K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16 ||
+             !mask || mask->ne[2] != 1 || dst->src[4] || dst->src[5] || ggml_flash_attn_ext_bias_is_indexed(dst) ||
+             params[1] != 0.0f || params[2] != 0.0f || (Q->ne[2] / K->ne[2]) % 8 != 0 ||
+-            K->ne[1] % FATTN_KQ_STRIDE != 0 || Q->ne[1] < 8) {
++            K->ne[1] % FATTN_KQ_STRIDE != 0) {
+         return false;
+     }
++    for (const ggml_tensor * t : {Q, K, V}) {
++        for (int i = 1; i < GGML_MAX_DIMS; ++i) {
++            if (t->nb[i] % 16 != 0) {
++                return false;
++            }
++        }
++    }
++
++    if (Q->ne[1] < 8) {
++        launch_fattn<FMX_D, 1, 8, half2, half2>
++            (ctx, dst, flash_attn_maxwell_d256_dec, FMXV_NW, 0, FMXV_NW*FMXV_T, true, true, false, false, 32);
++        return true;
++    }
+ 
+     launch_fattn<FMX_D, FMX_NC/8, 8, half2, half2>
+         (ctx, dst, flash_attn_maxwell_d256, 8, 0, FMX_NKV, true, true, false, false, 32);
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index b642c58ff..898626d75 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -16031,6 +16031,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+             test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+         }
+     }
++    // and decode (1 to 7 tokens)
++    for (int gqa : { 8, 16, }) {
++        for (int kv : { 256, 768, 4096, }) {
++            for (int nb : { 1, 2, 7, }) {
++                test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++            }
++        }
++    }
++    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 3, {8, 1}, 1024, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 2}, 1024, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, 1024, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}));
++    test_cases.emplace_back(new test_flash_attn_ext_large_logits(256, 256, 2, {8, 1}, 2048, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+ 
+     // KV-head counts that do not divide the device count
+     for (int hs : { 128, 256, 512, }) {
