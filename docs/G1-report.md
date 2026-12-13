@@ -115,4 +115,24 @@ Caveats:
 
 - Old-GPU build: patches 0001-0007 compile cleanly for CMAKE_CUDA_ARCHITECTURES=50;52;60;61 (results/build-arch.cmd, log results/build-arch.log). Only sm_52 was run; the new kernels dispatch only below cc 6.0, so Pascal runs stock paths except where upstream already enables them.
 - 10 tok/s rule at 16K: s12 generation at 16K is 27.4 tok/s, and the token-bucket screen (tool calls) passed in 5 turns, 47.1 s. Met.
-- 15-ticket quality gate: started on the 0001-0007 build, tag titan-qwen4-35b-p7-15; results will be added here.
+- 15-ticket quality gate: PASSES. Build 0001-0007, tag titan-qwen4-35b-p7-15, same lane and Sonnet plan/review as the bakeoff. Hidden tests: titan 8 of 15 in 219.7 min, OxCoder-9B 6 of 15 in 965.1 min, OmniCoder-2-9B 6 of 15 in 1103.4 min. The design bar is more hidden-test passes than the best 9B on the same tickets (6 of 15). Controls pass 15 of 15 and the null patch 0 of 15, so the scoring is sound. Minutes exclude planner retries (11 on 8a3190e4). Several 9B failures ran to the 120 min cap, which inflates their totals.
+
+| Ticket | titan 0001-0007 | OxCoder-9B | OmniCoder-2-9B |
+|---|---|---|---|
+| 02f0f60c | P 9.4 | P 29.5 | P 67.0 |
+| 0c9a113c | P 5.7 | F 8.3 | P 28.0 |
+| 21d7fcd1 | F 15.0 | F 170.6 | F 120.2 |
+| 224cdfb6 | P 14.4 | P 71.7 | P 29.5 |
+| 34c479e3 | P 12.7 | P 33.0 | P 34.9 |
+| 38f68544 | P 11.3 | P 117.6 | F 120.1 |
+| 3ff43fa2 | F 36.0 | F 73.2 | F 61.4 |
+| 4812006b | P 17.4 | F 106.5 | F 98.8 |
+| 4c9b031f | P 23.4 | P 18.5 | P 84.3 |
+| 617d7b55 | F 12.0 | F 40.4 | F 120.1 |
+| 8a3190e4 | P 14.1 | P 10.7 | P 9.3 |
+| 976f10a7 | F 9.3 | F 89.4 | F 108.8 |
+| aa62904a | F 9.0 | F 89.2 | F 126.2 |
+| acb52a99 | F 19.0 | F 45.1 | F 29.7 |
+| da04d298 | F 11.0 | F 61.4 | F 65.1 |
+
+P = hidden tests pass, F = fail; number = minutes.
