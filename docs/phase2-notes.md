@@ -97,3 +97,23 @@ The bar (more than the best 9B, 6 of 15) is met, so MTP depth 2 stays in planner
 ## 2j: lock pages in memory granted (2026-12-14)
 
 The page file was already fixed (not system-managed): 16 GB on E:, 20 GB on F:, peaks 3.1 and 7.2 GB, so that half of 2j needed no change. The owner approved and granted "Lock pages in memory" (SeLockMemoryPrivilege) to their account with results/grant-lock-pages.ps1 (run elevated). It takes effect after the next sign-in; whether large pages help the pinned experts is still to be measured.
+
+## 2d. Warm expert cache from a saved profile: rejected (2026-12-14)
+
+What was built (patches/rejected/0008-moe-cache-warm-profile.patch, not applied by build.cmd): `LLAMA_MOE_CACHE_PROFILE=<file>` fills each cache group with its most used experts at start-up ("layer expert count" lines; the least used go to the LRU end, so they are evicted first). The profile comes from `LLAMA_MOE_CACHE_TRACE` (patches/rejected/moe-profile.mjs: `record` sends 5 Forge-style requests on policy.ts, gate.ts, checks.ts, sentinel.ts and new code, which are not the code-gen requests; `convert` counts the trace). Profile: patches/rejected/forge.profile, 9,902 experts of layers 0-39 (the MTP layer is not traced). A static top 35 percent (the cache's 2,185 + 1,456 slots) covers 83.5 / 85.5 percent of the selections. At start-up it loads 3,641 experts (5,473 MiB) with no measurable start-up delay (listening after 32-36 s either way).
+
+Config: planner/serve-qwen4-35b.cmd (s15, MTP 2, cache 5632). Each run is a fresh server start.
+
+| Run | First request (644-token prompt) prompt / gen tok/s | code-gen pass 1 (first turns) | code-gen pass 2 (warm) |
+|---|---|---|---|
+| cold1 | 141 / 37.4 | 34.95 | 35.12 |
+| warm1 | 159 / 36.4 | 34.80 | 35.08 |
+
+| Run | 20K-token first prompt (bench/agent-turns.mjs main-first) | prompt tok/s |
+|---|---|---|
+| cold a / b | 99.3 / 100.9 s | 215.6 / 212.2 |
+| warm a / b | 97.4 / 97.6 s | 219.9 / 219.3 |
+
+Why it is small: generation fills the cache inside the graph within the first few hundred tokens (cold first request already generates at 37.4 tok/s), and large prompt batches only copy the experts the cache holds (35 percent of a layer) while uploading the rest, so a warm cache saves about 2.5 percent of a long first prompt. The 644-token first prompt gains more (141 to 159 tok/s, about 0.5 s, one sample).
+
+Decision: rejected. The gain is about 2 s once per server start (the server runs for hours per replay), steady state is unchanged, and it would add a patch and a profile to maintain. G2 accounting: under 5 percent (first item in a row).

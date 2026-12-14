@@ -1,0 +1,92 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 93184e401..680322ba3 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -17,6 +17,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <fstream>
++#include <functional>
+ #include <mutex>
+ #include <sstream>
+ #include <stdexcept>
+@@ -1475,7 +1476,79 @@ struct llama_moe_cache::impl {
+                     }
+                 }
+             }
++
++            if (const char * path = getenv("LLAMA_MOE_CACHE_PROFILE"); path != nullptr && *path != '\0') {
++                warm(path);
++            }
++        }
++    }
++
++    // LLAMA_MOE_CACHE_PROFILE: fill each group with its most used experts at start-up
++    // the file has one "layer expert count" line per expert, e.g. made from a LLAMA_MOE_CACHE_TRACE
++    void warm(const char * path) {
++        FILE * f = fopen(path, "r");
++        if (f == nullptr) {
++            throw std::runtime_error(std::string("failed to open the MoE cache profile ") + path);
++        }
++        std::map<std::pair<int32_t, int32_t>, double> counts;
++        int il;
++        int e;
++        double n;
++        while (fscanf(f, "%d %d %lf", &il, &e, &n) == 3) {
++            counts[{ il, e }] += n;
++        }
++        fclose(f);
++
++        size_t n_warm = 0;
++        size_t bytes  = 0;
++        for (group & g : groups) {
++            if (g.n_slots == 0) {
++                continue;
++            }
++            moe_cache_lru & lru = g.lru;
++            std::vector<std::pair<double, int32_t>> keys; // count, key
++            for (int32_t l : g.layers) {
++                for (int32_t x = 0; x < lru.n_expert; ++x) {
++                    const auto it = counts.find({ l, x });
++                    if (it != counts.end() && it->second > 0) {
++                        keys.emplace_back(it->second, lru.make_key(l, x));
++                    }
++                }
++            }
++            std::sort(keys.begin(), keys.end(), std::greater<>());
++            keys.resize(std::min<size_t>(keys.size(), g.n_slots));
++
++            // the least used first, so that they are at the least recently used end of the list
++            ggml_backend_t backend = devices[g.id].backend;
++            int32_t s = 0;
++            for (auto it = keys.rbegin(); it != keys.rend(); ++it, ++s) {
++                const int32_t key = it->second;
++                const int32_t l = lru.key_layer(key);
++                const int32_t x = lru.key_expert(key);
++                lru.key_of[s]     = key;
++                lru.slot_map[l][x] = s;
++                lru.use(l, key);
++                lru.move(s, lru.class_of(key));
++                lru.n_filled++;
++                const layer & ly = layers[l];
++                for (size_t ip = 0; ip < ly.experts.size(); ++ip) {
++                    const ggml_tensor * w = ly.experts[ip];
++                    const size_t expert_size = w->nb[2];
++                    ggml_backend_tensor_set_async(backend, g.banks[ip], (const uint8_t *) w->data + x*expert_size, s*expert_size, expert_size);
++                    bytes += expert_size;
++                    for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
++                        if (ggml_tensor * scale_bank = g.scale_banks[ip][k]) {
++                            const int64_t rows = g.scale_rows[ip][k];
++                            ggml_backend_tensor_set_async(backend, scale_bank, ly.scales[ip][k].data() + x*rows, s*rows*sizeof(float), rows*sizeof(float));
++                        }
++                    }
++                }
++            }
++            ggml_backend_synchronize(backend);
++            g.dev.host_newer = true;
++            n_warm += keys.size();
+         }
++        LLAMA_LOG_INFO("%s: %zu experts (%.2f MiB) loaded from the profile %s\n", __func__, n_warm, bytes/1024.0/1024.0, path);
+     }
+ 
+     // the device that caches layer il
