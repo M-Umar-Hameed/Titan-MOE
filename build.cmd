@@ -22,6 +22,6 @@ for /f "delims=" %%P in ('dir /b /on "%ROOT%patches\*.patch"') do (
 )
 rem Web UI assets are fetched by build number; use the release that matches the pin.
 set "HF_UI_VERSION=b13171"
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=52 -DLLAMA_CURL=OFF || exit /b 1
-cmake --build build --config Release -j 8 --target llama-server llama-completion || exit /b 1
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=52 -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=ON || exit /b 1
+cmake --build build --config Release -j 8 --target llama-server llama-completion test-backend-ops || exit /b 1
 echo BUILD OK

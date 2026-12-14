@@ -117,3 +117,15 @@ Config: planner/serve-qwen4-35b.cmd (s15, MTP 2, cache 5632). Each run is a fres
 Why it is small: generation fills the cache inside the graph within the first few hundred tokens (cold first request already generates at 37.4 tok/s), and large prompt batches only copy the experts the cache holds (35 percent of a layer) while uploading the rest, so a warm cache saves about 2.5 percent of a long first prompt. The 644-token first prompt gains more (141 to 159 tok/s, about 0.5 s, one sample).
 
 Decision: rejected. The gain is about 2 s once per server start (the server runs for hours per replay), steady state is unchanged, and it would add a patch and a profile to maintain. G2 accounting: under 5 percent (first item in a row).
+
+## 2g. Start-up gate and self-test: kept (2026-12-14)
+
+planner/gate.mjs runs first in planner/serve-qwen4-35b.cmd (the server does not start if it fails; about 1.7 s). It checks three things and prints one FAIL line with the fix:
+
+1. The card: compute capability 5.2 or 5.3 (nvidia-smi). The build has sm_52 code and Maxwell-tuned kernels; other cards need their own build (2h).
+2. The VRAM budget: `--moe-cache-mib` (the last one on the command line, as llama-server reads it) + 5,450 MiB + 128 MiB margin must fit in the free VRAM before start. 5,450 MiB is the measured peak minus the cache for the serve command (idle 945 MiB, peak 12,027 MiB during code-gen, cache 5,632). With about 11,300-11,420 MiB free (desktop 870-990 MiB): 5632 passes, 5888 (one 23 tok/s request in s14) and 6144 (pages, 20 tok/s in 2e) fail with "use --moe-cache-mib N or less, or close programs that use the GPU". The same check catches a second server still holding the card.
+3. The patched kernels against the CPU reference (test-backend-ops, now built by build.cmd): 16 mat-vec cases (Q8_0, Q4_K, IQ3_S, IQ4_XS at 1, 2, 3 and 8 columns: patch 0003), 6 MoE cases (IQ3_S, IQ4_XS, Q4_K at 1 and 32 tokens: 0003, 0004), 3 head-size-256 attention cases (decode and 8-token batches: 0006, 0007). The report line decides, not the exit code, because test-backend-ops can crash at exit after its report.
+
+Checks run: pass on this card (5632); refuse 5888 and 6144; refuse when no CUDA device is visible (`CUDA_VISIBLE_DEVICES=-1`: "MUL_MAT kernels differ from the CPU reference or did not run" plus the CUDA error). Not run: another compute capability (no other card) and a real kernel miscompute (no broken build at hand). Speed with the gate in the serve command: code-gen 34.91 tok/s (s15 34.17, warm runs above 35.1), unchanged.
+
+Ceilings: the 5,450 MiB footprint holds for the serve command's -c 65536, -ub 2048 and MTP 2 settings and must be re-measured if those change; the planner (2f) should compute it from llama's fit projection instead.
