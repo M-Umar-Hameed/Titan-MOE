@@ -129,3 +129,53 @@ planner/gate.mjs runs first in planner/serve-qwen4-35b.cmd (the server does not 
 Checks run: pass on this card (5632); refuse 5888 and 6144; refuse when no CUDA device is visible (`CUDA_VISIBLE_DEVICES=-1`: "MUL_MAT kernels differ from the CPU reference or did not run" plus the CUDA error). Not run: another compute capability (no other card) and a real kernel miscompute (no broken build at hand). Speed with the gate in the serve command: code-gen 34.91 tok/s (s15 34.17, warm runs above 35.1), unchanged.
 
 Ceilings: the 5,450 MiB footprint holds for the serve command's -c 65536, -ub 2048 and MTP 2 settings and must be re-measured if those change; the planner (2f) should compute it from llama's fit projection instead.
+
+## 2i. Prompt cache sized for RAM, and the 0.6 harness fix (2026-12-14)
+
+### What the replay re-reads (step 0.6 audit)
+
+audit/reread.mjs on the MTP 2 replay's server log (F:\ai-models\llama-qwen4-35b-a3b.log, the three server runs with drafting; 597 requests, 860K prompt tokens, 71.7 min of prompt reading in a 178-min replay). Within a worker step the history is append-only (f_keep 1.000 on almost every request), so "rewritten history" is not the problem. Two other patterns are:
+
+1. Short side requests evict the conversation. With `--parallel 1 --cache-ram 0`, a short request (24 of them, about 3.5K tokens of context) replaces the slot, and the next worker turn re-reads everything: 15 requests, 280K tokens, 21.3 min. A capture of what `claude -p` sends (throwaway local endpoint, scratch config dir) shows they are Claude Code's session-title calls (`query_source: generate_session_title`, no tools), several per invocation.
+2. Every new worker step re-reads from token 0: 15 requests, 145K tokens, 10.2 min. The Qwen4 chat template renders the tools (about 6K tokens) before the system text (checked with /apply-template), and the system text starts with `x-anthropic-billing-header: cc_version=2.1.346.<hash>`, where the hash follows the first user message (0cc and ca9 for two prompts in the same repo). So two steps share the tools and then differ, at a point with no context checkpoint, and llama-server cannot reuse even the tools (replay: kept 6,042 of 14,595 tokens, re-read 10,617).
+
+### --cache-ram on a multi-turn agent workload
+
+bench/agent-turns.mjs: a worker conversation of 21K tokens (Read tool results of five Forge files) that grows by one Read result per turn to 35K, with three rounds of turn, short unrelated request (2-3.5K tokens), turn. Serve command (s15) plus `--cache-ram N`, fresh server per run.
+
+| --cache-ram | tokens re-read after the side requests | prompt time after the side requests | workload wall time | min free RAM | committed / page file use at end |
+|---|---|---|---|---|---|
+| 0 (s15) | 96,168 | 463.2 s | 663 s | 5 MiB | - |
+| 2048 | 4,978 | 30.3 s | 231 s | 17 MiB | - |
+| 2048 (repeat) | 4,978 | 30.4 s | 233 s | 21 MiB | 49.7 GB / 18% |
+| 4096 | 4,978 | 31.0 s | 236 s | 15 MiB | 50.4 GB / 19% |
+| 8192 | 4,978 | 31.1 s | 237 s | 24 MiB | 50.7 GB / 19% |
+
+Idle before the runs: 18.0 GB committed, page file 18 percent. Free RAM sits near zero with or without the prompt cache (s15 itself measured 274 MiB): pinned experts take 15.8 GB, and the mmap'd word table fills the rest of the page cache. The prompt cache took 1,110 MiB for a 26K-token conversation (5 context checkpoints of 68 MiB each) and 335 MiB for a 2.3K-token side request; saving one took 0.4 s. The page file did not grow.
+
+Decision: kept `--cache-ram 2048` in planner/serve-qwen4-35b.cmd. It cuts the after-side re-reads 93 percent (463 to 30 s) and the workload 65 percent (663 to 231 s), the same as 4096 and 8192, with the least RAM. Ceiling: one conversation above about 45K tokens no longer fits in 2048 MiB and is then not saved; raise to 4096 if the replay shows such contexts (largest so far about 35K). Exactness on the final serve command (gate + cache-ram 2048): tie@45, tie@28, tie@4, match, tie@41, the same near-ties as s15, so it passes.
+
+Expected effect on the replay: the 21.3 min of pattern 1 mostly goes (about 12 percent of the 178-min replay); pattern 2 stays until the harness change below.
+
+### Proposed harness change (VibeOps, not edited here)
+
+File G:\Github\tickets\src\relay\local-lane.ts, function buildLocalLane, `env` block: add two variables.
+
+```ts
+    env: {
+      ANTHROPIC_BASE_URL: `${serverUrl}/local-llm/${name}`,
+      ANTHROPIC_API_KEY: apiKey,
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(input.contextTokens ?? DEFAULT_LOCAL_CONTEXT_TOKENS),
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: "8192",
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      // keep the prompt prefix stable across worker steps: the billing header hash changes with the first user message
+      CLAUDE_CODE_ATTRIBUTION_HEADER: "0",
+      // no session-title side calls: on a one-slot local server each one evicts the worker's cached conversation
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CONFIG_DIR: localLaneConfigDir(name),
+    },
+```
+
+Verified with the capture (Claude Code 2.1.346): with `CLAUDE_CODE_ATTRIBUTION_HEADER=0` the system text starts with "You are a Claude agent, ..." and has no header; with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` the title calls are gone (4 to 0 per invocation; `DISABLE_NON_ESSENTIAL_MODEL_CALLS=1` does not remove them). Not verified: the effect on a full replay, and that the nonessential-traffic switch removes nothing the worker needs (it also turns off telemetry and update checks). Expected: pattern 2 then reuses the shared tools and system text (about 6K tokens per new step), and pattern 1 disappears even without the prompt cache. The lane test for this change should check that `buildLocalLane(...).env` has both keys. Lanes already registered keep their stored env until they are re-registered or migrated.
+
+G2 accounting: on the agent workload 2i gains far more than 5 percent; on the parity metrics (bench-speed's cold and warm turns, one conversation each) it changes nothing, because those never switch conversations.
