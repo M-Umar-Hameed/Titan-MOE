@@ -21,7 +21,7 @@ if (cache + NON_CACHE + MARGIN > free) {
 }
 
 // 3. the patched kernels against the CPU reference on tiny cases: mat-vec (0003), MoE mat-vec and MMQ (0004), attention d256 (0006, 0007)
-const TBO = fileURLToPath(new URL("../src/llama.cpp/build/bin/test-backend-ops.exe", import.meta.url));
+const TBO = process.env.TITAN_TBO ?? fileURLToPath(new URL("../src/llama.cpp/build/bin/test-backend-ops.exe", import.meta.url));
 const TESTS = [
   ["MUL_MAT", "type_a=(q8_0|q4_K|iq3_s|iq4_xs),type_b=f32,m=16,n=(1|2|3|8),k=4096,bs=\\[1,1\\],nr=\\[1,1\\],per=\\[0,1,2,3\\],k_v=0,o=1,src_overlap=0,m_v=0,pad=0,offset_a=0,scale_gran=0,"],
   ["MUL_MAT_ID", "type_a=(iq3_s|iq4_xs|q4_K),type_b=f32,n_mats=4,n_used=2,b=0,m=512,n=(1|32),k=256,"],

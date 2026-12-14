@@ -3,3 +3,4 @@ results/
 src/
 build/
 .superpowers/
+standalone/bin/
