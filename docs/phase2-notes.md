@@ -80,3 +80,16 @@ No code was needed, so no patch 0008. G2 accounting: 2e gains 2.9 percent on wor
 ## Quality gate for MTP depth 2: paused (2026-12-14 00:45 local)
 
 The 15-ticket replay (tag titan-qwen4-35b-mtp2-15) was paused on the owner's request after 1 of 15 tickets: 8a3190e4 passed in 1 round (about 5 min). 34c479e3 was in progress and was dropped; it reruns from the start. To resume: powershell -NoProfile -ExecutionPolicy Bypass -File F:\ai-models\titan-moe\results\replay15-mtp2.ps1. The harness skips tickets that already have b.json. Until this gate passes, planner/serve-qwen4-35b.cmd carries an option that is not yet quality-gated.
+
+## Quality gate for MTP depth 2: PASSES (2026-12-14)
+
+15-ticket replay, tag titan-qwen4-35b-mtp2-15, same lane and Sonnet plan/review, interrupted twice (owner pause, then a power cut) and resumed; finished tickets were kept, the in-progress ones reran from the start.
+
+| Run | Hidden-test passes | Minutes (excl. planner retries) |
+|---|---|---|
+| titan 0001-0007 + MTP depth 2 | 7 of 15 | 178.2 |
+| titan 0001-0007, no drafting | 8 of 15 | 219.9 |
+| OxCoder-9B | 6 of 15 | 965.3 |
+| OmniCoder-2-9B | 6 of 15 | 1103.7 |
+
+The bar (more than the best 9B, 6 of 15) is met, so MTP depth 2 stays in planner/serve-qwen4-35b.cmd. The one-ticket difference to the no-drafting run is 0c9a113c: tests pass but tsc reports 2 errors, the same failure OxCoder had and that the first titan 3-ticket replay had without drafting; with one sample per ticket this is within run-to-run variance. Total time is 19 percent lower with drafting.
