@@ -93,3 +93,7 @@ The 15-ticket replay (tag titan-qwen4-35b-mtp2-15) was paused on the owner's req
 | OmniCoder-2-9B | 6 of 15 | 1103.7 |
 
 The bar (more than the best 9B, 6 of 15) is met, so MTP depth 2 stays in planner/serve-qwen4-35b.cmd. The one-ticket difference to the no-drafting run is 0c9a113c: tests pass but tsc reports 2 errors, the same failure OxCoder had and that the first titan 3-ticket replay had without drafting; with one sample per ticket this is within run-to-run variance. Total time is 19 percent lower with drafting.
+
+## 2j: lock pages in memory granted (2026-12-14)
+
+The page file was already fixed (not system-managed): 16 GB on E:, 20 GB on F:, peaks 3.1 and 7.2 GB, so that half of 2j needed no change. The owner approved and granted "Lock pages in memory" (SeLockMemoryPrivilege) to their account with results/grant-lock-pages.ps1 (run elevated). It takes effect after the next sign-in; whether large pages help the pinned experts is still to be measured.
