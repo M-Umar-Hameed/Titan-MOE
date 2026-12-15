@@ -65,3 +65,19 @@ results/replay-crash.ps1 (copy of replay3-p7.ps1, tag titan-crash-1, one ticket:
 Sequence: first work request at 11:38:23 (llama-server log), llama-server (PID 22096) killed with Stop-Process at 11:38:49 while it was processing the first 16K-token work prompt (log: n_tokens 6536, progress 0.70). Waited until 11:39:49, started the same serve command (hidden window); /health returned 200 at 11:40:23, 34 s after the start (gate + load).
 
 Result: the worker recovered by itself. Claude Code retried the failed request against the restarted server inside the same work step; the harness did not see a failure (no work-stage infra retry, no resume, rounds = 1, infraRetries 4 are all the planner). The server log shows the retried request arriving after the restart and finishing with 76.6 percent draft acceptance. Final: passed review in round 1, hidden test pass=true, tsc 0 errors, patch 1740 bytes (identical size to run0). Work stage 287.7 s against 133.7 s clean, so 154 s lost: 94 s with the server down (kill to /health), the rest re-reading the prompt (the prompt cache was gone) and the retry wait. Whole ticket 1,031 s, of which 450 s were planner waits. Nothing was fixed; there was nothing to fix. Log: results/crash-harness.log.
+
+## Docker Desktop open (2026-12-15)
+
+Docker Desktop (4.x, engine 29.9.3) was not running; started it from "C:\Program Files\Docker\Docker\Docker Desktop.exe", `docker info` worked after 92 s. Docker's own memory: vmmemWSL 2.3 GB plus the Docker Desktop/backend processes, about 3.2 GB working set in total at idle, 1.2 GB (working set of the Docker and vmmem processes) once the model was loaded and trimmed; the WSL VM is limited to 5.8 GiB. Free RAM with Docker idle and no server: 22.2 GB of 32.5 GB. Then results/docker-test.ps1: serve command (ready in 44 s), 3 x (agent-turns, code-gen).
+
+| Iteration | Agent workload wall | Side-prompt step | Lowest free RAM (500 ms samples) | Coding gen geomean tok/s |
+|---|---|---|---|---|
+| 1 | 223.3 s | 29.9 s | 15 MiB | 36.06 |
+| 2 | 217.8 s | 29.7 s | 576 MiB | 36.04 |
+| 3 | 217.7 s | 29.7 s | 1,050 MiB | 36.09 |
+
+Soak reference (no Docker): agent wall 225 to 229 s, gen geomean 35.2 average (36.4 in the last 10), lowest free RAM 51 MiB. So speed is the same with Docker open. Free RAM touches the floor in iteration 1 (15 MiB, against 51 MiB in the soak, same pinned-expert behaviour; Windows then trims the server working set and Docker's pages), the page file was in use (page file 1.6 GB and 7.1 GB, peaks 1.7 and 7.6 GB at the end of the run), and no request failed, no out-of-memory, server alive. VRAM 11,374 MiB after load, 11,666 MiB at the end (soak 11,890 to 12,098). Exactness (bench/exact.mjs run, 5 prompts): all 5 outputs token-identical to the s16 run of the same binary and config (compare PASS). Docker Desktop stopped afterwards with `docker desktop stop`; the vmmemWSL process stays idle for a while. The per-iteration lines of results/docker-test.log were not written (a log tail held the file open); the numbers above come from results/agent-docker-a*.json and codegen-docker-c*.json.
+
+## Cold start (2026-12-15)
+
+results/cold-start.ps1: stop llama-server, start planner/serve-qwen4-35b.cmd, time to /health 200 (gate + model load), three times. 45.2 s, 33.2 s, 37.3 s (free RAM 451, 448, 214 MiB after load, VRAM 11,325 MiB). These are warm-file-cache restarts (the 2 earlier starts today: 44 s and 34 s). A real cold start after a reboot reads 2 x GGUF from disk first; two real power-cut reboots on 2026-12-14 both resumed the 15-ticket replay cleanly (docs/phase2-notes.md), so the post-reboot path was exercised end to end. No reboot was done for this test.
