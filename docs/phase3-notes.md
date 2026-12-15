@@ -11,3 +11,49 @@ Serve command at the time (planner/serve-qwen4-35b.cmd: gate, MTP depth 2, cache
 | VRAM used | | | 11,890 to 12,098 MiB, no growth |
 
 No slowdown and no VRAM growth over 8 hours. The server working set fell from 12.4 GB to about 6.4 GB after the first iterations (Windows trimming pinned-but-unused pages) and stayed flat. Lowest free RAM seen in one iteration was 51 MB (page file in use); typical free RAM 2.3 to 5.5 GB. The 24.9 tok/s minimum was a single iteration; its cause was not recorded (GGUF downloads for the model matrix ran on the same PC during the soak). Log: results/soak.log.
+
+## Patch 0004 restricted to the batches where MMQ wins (2026-12-15)
+
+The model matrix found 0004 (MMQ for MUL_MAT_ID on Maxwell) slower on OLMoE (491 against 766 tok/s prompt reading) and Qwen4's expert matmuls "slower in isolation", while 0004 was a clear end-to-end win on Qwen4 in Phase 1.
+
+Cause of the contradiction: the isolated numbers were wrong for Qwen4. They came from replayed graph ops (test-backend-ops --test-file), and test_generic_op fills MUL_MAT_ID ids with `i % n_expert` over the 8-wide ids view, so every token picks experts 0-7: 512 tokens per expert, 8 large GEMMs, the best case for dequantize + cuBLAS. Real routing spreads the tokens (logged in the stock path on Qwen4, results/prompt/p3-tpe-server.log): a 700-token ubatch uses 177 of 256 experts, median 4 tokens per expert, p90 63, max 354; a 2048-token ubatch 219 experts, median 21, p90 169, max 946. The stock path then dequantizes every used expert to F32 and runs one small sgemm each, with a host sort and two stream syncs per MUL_MAT_ID; MMQ does one launch. The OLMoE slowdown was real: Q4_K/Q6_K MMQ on Maxwell runs at about 1 TFLOPS and loses once each expert gets many tokens (2048-token ubatches over 64 experts: 256 per expert).
+
+Measured with test-backend-ops perf, uniform random routing (test_mul_mat_id), same binary with MMQ forced on or off (a temporary env switch, removed). us per MUL_MAT_ID, MMQ / dequant + cuBLAS (results/mmq-rule/compare.txt):
+
+| Shape | 16 tok | 128 | 256 | 512 | 1024 | 2048 |
+|---|---|---|---|---|---|---|
+| Qwen4 gate IQ3_S 2048x512, 256 exp, 8 used | 1745 / 2082 | 4124 / 8662 | 5545 / 22742 | 7230 / 39009 | 10581 / 41463 | 16125 / 44483 |
+| Qwen4 gate IQ4_XS 2048x512 | 1521 / 1541 | 3788 / 7200 | 5236 / 18065 | 6624 / 31850 | 9988 / 33728 | 15892 / 37315 |
+| Qwen4 down Q4_K 512x2048 | 1470 / 1728 | 3625 / 9926 | 5046 / 15842 | 8838 / 19483 | 13648 / 22895 | 40988 / 33960 |
+| OLMoE gate Q4_K 2048x1024, 64 exp, 8 used | 1524 / 1398 | 4270 / 10004 | 6873 / 10709 | 20220 / 12912 | 33785 / 18751 | 61534 / 28632 |
+| OLMoE down Q6_K 1024x2048 | 1946 / 1817 | 4799 / 6603 | 7494 / 7826 | 20906 / 12506 | 35360 / 19576 | 63874 / 26023 |
+| gpt-oss MXFP4 2880x2880, 32 exp, 4 used | 3635 / 1710 | 7753 / 20748 | 11831 / 22335 | 21101 / 31024 | 34277 / 43038 | 57813 / 55096 |
+
+Other types at the OLMoE down shape (64 experts), MMQ / cuBLAS ratio at 128 / 256 / 512 / 1024 tokens: Q2_K 0.68 / 2.28 / 2.54 / 2.66; Q5_K 0.54 / 0.85 / 1.64 / 1.80; Q3_K 0.42 / 0.59 / 0.67 / 0.73; Q4_0 0.32 / 0.45 / 0.55 / 0.61; Q8_0 0.50 / 0.67 / 0.71 / 0.71; IQ4_NL 0.34 / 0.47 / 0.56 / 0.61; IQ2_XS 0.26 / 0.38 / 0.48 / 0.55. Q2_K/Q4_K/Q5_K/Q6_K jump 2-3x in MMQ time between 4 and 8 batch tokens per expert (Q2_K between 2 and 4); the other types keep winning, MXFP4 loses 5-9 percent at 64.
+
+Rule (patch 0004 now, one condition in ggml_cuda_should_use_mmq, Maxwell only; Pascal without dp4a keeps upstream behaviour): MMQ for MUL_MAT_ID while tokens < k x n_experts, k = 4 for Q2_K, 8 for Q4_K/Q5_K/Q6_K, 64 for the other types. With -ub 2048: Qwen4 gate/up (IQ3_S/IQ4_XS) stay MMQ, Q4_K down goes back to cuBLAS at full ubatches; OLMoE uses cuBLAS from 512 tokens; gpt-oss uses cuBLAS at 2048. Not covered: at 8-16 tokens MMQ is 0.93-1.38x the cuBLAS time on the 64-expert shapes (Q4_K, Q6_K, Q4_0, Q8_0, IQ4_NL) and 1.5-2.6x on gpt-oss MXFP4 up to 32 tokens while it wins on Qwen4; this is only prompt tails and short turns, and splitting it would need the expert size in the rule.
+
+Same-binary probe on Qwen4 (results/prompt/run.sh, 16K base + 700, 2 reps, no MTP): forced cuBLAS 234-243 / 143-147 tok/s, old 0004 (always MMQ) 254-260 / 188-193, rule 269-276 / 189-193 (cold / warm).
+
+test-backend-ops: -o MUL_MAT_ID built-in cases 1518/1518 OK; the real expert shapes of Qwen4, OLMoE and gpt-oss at 16 / 256 / 512 / 2048 tokens (results/mmq-rule/mmid-ops.txt, made by mkops.py from the models' ops.txt, both sides of the rule) 32/32 OK.
+
+Qwen4 sweep (sweep8.mjs, s15 MTP configuration, 3 exactness repeats; run s16-mmq-rule against s15):
+
+| | s15 (old 0004) | s16 (0004 with rule) |
+|---|---|---|
+| worst model time r46 / r93 | 0.0641 / 0.0949 | 0.0608 / 0.0916 |
+| cold prompt tok/s 4K / 16K / 32K / 48K | 252 / 237 / 211 / 190 | 267 / 254 / 227 / 204 |
+| warm +700 / +3600 prompt tok/s | 151 / 161 | 153 / 165 |
+| coding gen geomean tok/s | 34.17 | 36.23 |
+| exactness, 3 runs | tie@45, tie@28, tie@4, match, tie@41 | same in all 3 |
+| peak VRAM MiB | 11,943 | 11,658 |
+
+Model matrix (tools/matrix/model.sh, cold 16K prompt tok/s, patched / stock, rerun the same day):
+
+| Model | old 0004 | 0004 with rule |
+|---|---|---|
+| OLMoE-1B-7B, experts in host memory, cache 2048 | 491 / 766 (-36 percent) | 776 / 768 (+1.1 percent) |
+| gpt-oss-20b, experts in host memory, cache 4096 | 257 / 297 (-13 percent) | 291 / 297 (-2.1 percent) |
+| gpt-oss-20b, both -cmoe, cache 4096 | | 292 / 297 (-1.5 percent) |
+
+Output against stock unchanged: OLMoE tie@33, tie@13, match, match, match; gpt-oss match, match, match, tie@43, tie@3. The probes are short prompts, which still go through MMQ, so the OLMoE prompt 1 flip remains (the q8_1 activation numerics noted in model-matrix.md). Kept.

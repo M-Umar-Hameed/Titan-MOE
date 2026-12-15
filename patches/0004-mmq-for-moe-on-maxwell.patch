@@ -1,16 +1,17 @@
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index e7ba22970..cba06b778 100644
+index e7ba22970..af105c1eb 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
-@@ -455,9 +455,8 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
-     }
- 
+@@ -457,6 +457,12 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
      if (ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_DP4A) {
--        // for MoE, mmq is faster even without native dp4a
--        // TODO: check if cards older than pascal might benefit from this as well
--        return cc >= GGML_CUDA_CC_PASCAL && n_experts > 0;
-+        // for MoE, mmq is faster even without native dp4a, on Maxwell too
-+        return cc >= 500 && n_experts > 0;
+         // for MoE, mmq is faster even without native dp4a
+         // TODO: check if cards older than pascal might benefit from this as well
++        if (cc < GGML_CUDA_CC_PASCAL) {
++            // Maxwell: mmq wins while the batch is small against the expert count; Q2_K/Q4_K/Q5_K/Q6_K mmq turns 1.5-2.7x slower
++            // than dequantize + cuBLAS from 8 x n_experts tokens (Q2_K 4 x), the other types only from 64 x (MXFP4 5-9 percent)
++            const bool slow_k = type == GGML_TYPE_Q2_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K;
++            return n_experts > 0 && ne11 < (type == GGML_TYPE_Q2_K ? 4 : slow_k ? 8 : 64)*n_experts;
++        }
+         return cc >= GGML_CUDA_CC_PASCAL && n_experts > 0;
      }
  
- #ifdef GGML_CUDA_FORCE_MMQ
