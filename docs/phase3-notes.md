@@ -57,3 +57,11 @@ Model matrix (tools/matrix/model.sh, cold 16K prompt tok/s, patched / stock, rer
 | gpt-oss-20b, both -cmoe, cache 4096 | | 292 / 297 (-1.5 percent) |
 
 Output against stock unchanged: OLMoE tie@33, tie@13, match, match, match; gpt-oss match, match, match, tie@43, tie@3. The probes are short prompts, which still go through MMQ, so the OLMoE prompt 1 flip remains (the q8_1 activation numerics noted in model-matrix.md). Kept.
+
+## Server crash and restart in the middle of a run (2026-12-15)
+
+results/replay-crash.ps1 (copy of replay3-p7.ps1, tag titan-crash-1, one ticket: 8a3190e4, the first of tickets-3.json). A first attempt (run0) finished the whole ticket in 220.7 s (plan 16.5 s, work 133.7 s, review 15.4 s), before a kill could be timed, so it was set aside (results-titan-crash-1-run0; harness log results/crash-run0-harness.log) and the ticket rerun. In the rerun the planner (Sonnet) failed its numbered-steps check 4 times (a planner format failure, unrelated to the server; the harness waited 30 + 60 + 120 + 240 s = 450 s, infraWaitMs 450,000) and the fifth plan went through.
+
+Sequence: first work request at 11:38:23 (llama-server log), llama-server (PID 22096) killed with Stop-Process at 11:38:49 while it was processing the first 16K-token work prompt (log: n_tokens 6536, progress 0.70). Waited until 11:39:49, started the same serve command (hidden window); /health returned 200 at 11:40:23, 34 s after the start (gate + load).
+
+Result: the worker recovered by itself. Claude Code retried the failed request against the restarted server inside the same work step; the harness did not see a failure (no work-stage infra retry, no resume, rounds = 1, infraRetries 4 are all the planner). The server log shows the retried request arriving after the restart and finishing with 76.6 percent draft acceptance. Final: passed review in round 1, hidden test pass=true, tsc 0 errors, patch 1740 bytes (identical size to run0). Work stage 287.7 s against 133.7 s clean, so 154 s lost: 94 s with the server down (kill to /health), the rest re-reading the prompt (the prompt cache was gone) and the retry wait. Whole ticket 1,031 s, of which 450 s were planner waits. Nothing was fixed; there was nothing to fix. Log: results/crash-harness.log.
