@@ -45,6 +45,7 @@ def info(path, dump_keys=False):
         "total_bytes": total, "expert_bytes": expert_bytes,
         "types": {k: [types[k], by_type_bytes[k]] for k in sorted(types)},
         "tok_embd_bytes": next((t[2] for t in tensors if t[0] == "token_embd.weight"), 0),
+        "embd_bytes": sum(t[2] for t in tensors if t[0].endswith("token_embd.weight")),
         "has_output": any(t[0] == "output.weight" for t in tensors),
         "tensor_shapes": sorted({(re.sub(r"blk\.\d+\.", "blk.N.", t[0]), t[1], tuple(t[3])) for t in tensors if len(t[3]) >= 2}),
         "n_vocab": next((t[3][1] for t in tensors if t[0] == "token_embd.weight"), None),
