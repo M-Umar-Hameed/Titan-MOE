@@ -51,6 +51,8 @@ def predict(h, ctx, ub=2048, offload=False, cache=0, mtp=False, ub_d=512, cmoe=F
     kl = h["key_length"] or E // nh; vl = h["value_length"] or E // nh
     kls, vls = g("attention.key_length_swa", kl), g("attention.value_length_swa", vl)
     swa, pat, fai = h["sliding_window"], h["swa_pattern"], h["full_attention_interval"]
+    if a == "gpt-oss" and not pat:
+        pat = [i % 2 == 0 for i in range(L)]  # llama.cpp hard-codes this pattern for gpt-oss
     comp = g("attention.compress_ratios")
     def layer_kv(i, n_ctx):
         if (fai and (i + 1) % fai != 0 and i < L - nextn) or kv[i] == 0:

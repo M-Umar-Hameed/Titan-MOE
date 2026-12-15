@@ -9,7 +9,7 @@ Machine: GTX TITAN X (Maxwell, sm_52, 12,288 MiB, idle desktop 800-930 MiB), i5-
 - tools/matrix/gguf_info.py reads the header (all shards): architecture, layers, heads, KV heads, head sizes, SWA, MTP tensors, tensor types and bytes. Output: results/model-matrix/headers.jsonl.
 - tools/matrix/run.mjs, one server run: llama-server on 127.0.0.1:8091 with `-lv 4`; records idle VRAM, load time, nvidia-smi peak (500 ms samples), the server's buffer lines, the per-process dedicated and shared GPU memory (Windows counters), 5 short coding prompts at temperature 0 (first 50 tokens with top-2 probabilities, chat template, no prompt cache), then one cold 16,384-token prompt (forge source from G:/Github/tickets at 71bcd15) with 128 generated tokens. A 16K prompt not done after 300 s is stopped and counted as paging.
 - Dense flags: `-c C -ub 2048 -fa on --parallel 1 --fit off -ngl all --jinja --cache-ram 0`, plus `--spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-n-ubatch 512` when the model has MTP tensors. `--fit off` so the server never shrinks the context or moves layers on its own; the footprint is then the honest one.
-- MoE: Qwen4-35B uses the current serve command (planner/serve-qwen4-35b.cmd flags with -c C); stock cannot place experts in CUDA_Host (that buffer type is patch 0002), so stock runs use the G0 stock flags (`-cmoe`, same cache, same MTP). OLMoE: experts in CUDA_Host with `--moe-cache-mib 2048` (patched) or `-cmoe` (stock), and a second pair fully on the GPU.
+- MoE: Qwen4-35B uses the current serve command (planner/serve-qwen4-35b.cmd flags with -c C); stock cannot place experts in CUDA_Host (that buffer type is patch 0002), so stock runs use the G0 stock flags (`-cmoe`, same cache, same MTP). OLMoE: experts in CUDA_Host with `--moe-cache-mib 2048` (patched) or `-cmoe` (stock), and a second pair fully on the GPU. gpt-oss-20b: experts in CUDA_Host with a 4,096 MiB cache (patched) or `-cmoe` (stock), plus a near-limit pair fully on the GPU at -c 4096 with a 3,500-token prompt.
 - Runs per model: patched -c 65536, patched -c 32768, stock -c 32768. tools/matrix/compare.mjs compares patched against stock: a difference is a near-tie when stock's top probability is below 0.6 and the patched token is in stock's top 2; anything else is reported as a defect.
 - Raw evidence per model and run: results/model-matrix/<model>/ (`<run>.json` with buffers, peak, speeds, tokens and top-2 probabilities; `<run>-server.log`; compare.txt).
 
@@ -28,8 +28,9 @@ Local (F:/ai-models): the 10 listed in the task. Downloaded to H:/gguf-test for 
 | llama3.1-8b | Meta-Llama-3.1-8B-Instruct-IQ2_M.gguf | 2.95 GB | https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-IQ2_M.gguf |
 | mistral7b | Mistral-7B-Instruct-v0.3-Q3_K_M.gguf | 3.52 GB | https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q3_K_M.gguf |
 | olmoe-1b-7b | olmoe-1b-7b-0924-instruct-q4_k_m.gguf | 4.21 GB | https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF/resolve/main/olmoe-1b-7b-0924-instruct-q4_k_m.gguf |
+| gpt-oss-20b | gpt-oss-20b-MXFP4.gguf | 12.11 GB | https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf |
 
-Pending downloads: gpt-oss-20b MXFP4 (12.1 GB, https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf) and Qwen2.5-14B-Instruct Q5_K_M (10.5 GB, near the 12 GB limit, https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q5_K_M.gguf).
+Not done: Qwen2.5-14B-Instruct Q5_K_M (10.5 GB, https://huggingface.co/bartowski/Qwen2.5-14B-Instruct-GGUF/resolve/main/Qwen2.5-14B-Instruct-Q5_K_M.gguf) was dropped at 0.85 GB after about 2.5 hours of download remained; gpt-oss-20b fully on the GPU (10.9 GB of weights) serves as the near-limit case instead. Total downloaded: 31.0 GB.
 
 Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b says 8192, OLMoE 4096; the server caps the slot at the training context, so the 16K prompt would not fit). This changes only the slot cap for the memory and speed runs.
 
@@ -59,6 +60,7 @@ Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b sa
 | olmoe-1b-7b | olmoe | MoE 64x8 | 16 | 128/128 | 16/16 | no | F32 81, Q4_K 97, Q6_K 17 | 4017 |
 | dsv4-qwen3.5-9b-unc-nomtp | qwen35 | dense | 33 | 256/256 | 16/4 | key only, no tensors | F32 177, Q4_K 217, Q6_K 33 | 5358 |
 | llama3.2-3b-q5 | llama | dense | 28 | 128/128 | 24/8 | no | F32 58, Q5_K 168, Q6_K 29 | 2207 |
+| gpt-oss-20b | gpt-oss | MoE 32x4 | 24 | 64/64 | 64/8 | no | F32 289, MXFP4 72, Q8_0 98 | 11536 |
 
 ### VRAM: measured buffers, peak and predicted (MiB; peak is nvidia-smi above idle)
 
@@ -134,6 +136,12 @@ Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b sa
 | llama3.2-3b-q5 | p32768 | 2207 | 3584 | 0 | 416 | 0 | 6413 | 6479 | +66 | 329.0 |  |
 | llama3.2-3b-q5 | p65536 | 2207 | 7168 | 0 | 544 | 0 | 10144 | 10191 | +47 | 330.5 |  |
 | llama3.2-3b-q5 | s32768 | 2207 | 3584 | 0 | 416 | 0 | 6409 | 6479 | +70 | 333.2 |  |
+| gpt-oss-20b | p32768 | 1242 | 822 | 0 | 564 | 4096 | 6939 | 7078 | +139 | 257.3 |  |
+| gpt-oss-20b | p4096-gpu | 10949 | 150 | 0 | 408 | 0 | 11678 | 11905 | +227 | 125.3 |  |
+| gpt-oss-20b | p65536 | 1242 | 1590 | 0 | 692 | 4096 | 7842 | 7974 | +132 | 259.8 |  |
+| gpt-oss-20b | p8192-gpu | 10949 | 246 | 0 | 424 | 0 | 11576 | 12017 | +441 |  |  |
+| gpt-oss-20b | s32768 | 1242 | 822 | 0 | 564 | 4096 | 7031 | 7270 | +239 | 296.9 |  |
+| gpt-oss-20b | s4096-gpu | 10949 | 150 | 0 | 408 | 0 | 11714 | 12097 | +383 | 24.0 | yes |
 
 ### Speed and output, patched vs stock (same flags, -c 32768 unless noted)
 
@@ -163,6 +171,8 @@ Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b sa
 | olmoe-1b-7b 32768-gpu | 508.3 / 790.0 | 62.8 / 52.0 | 133.7 / 98.0 | tie@33, tie@13, match, match, match |
 | dsv4-qwen3.5-9b-unc-nomtp 32768 | 190.3 / 190.4 | 23.1 / 17.0 | 25.3 / 18.2 | match, match, match, match, match |
 | llama3.2-3b-q5 32768 | 329.0 / 333.2 | 26.0 / 22.2 | 53.1 / 39.8 | match, match, match, match, match |
+| gpt-oss-20b 32768 | 257.3 / 296.9 | 23.1 / 19.7 | 21.5 / 19.0 | match, match, match, tie@43, tie@3 |
+| gpt-oss-20b 4096-gpu | 125.3 / 24.0 | 47.7 / 34.7 | 49.9 / 36.2 | match, match, match, match, tie@31 |
 
 ### Kernel shapes the patches touch (from the tensor list)
 
@@ -188,12 +198,15 @@ Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b sa
 | olmoe-1b-7b | Q4_K k=2048, Q6_K k=2048 | Q4_K k=1024/2048, Q6_K k=1024 | D128/128 gqa1 | 16/16 (all ops 48/48) / 16/16 (all ops 48/48) |
 | dsv4-qwen3.5-9b-unc-nomtp | Q4_K k=4096/12288, Q6_K k=4096/12288 | - | D256/256 gqa4 | 22/22 (all ops 90/96) / 22/22 (all ops 90/96) |
 | llama3.2-3b-q5 | Q5_K k=3072/8192, Q6_K k=3072/8192 | - | D128/128 gqa3 | 16/16 (all ops 38/38) / 16/16 (all ops 38/38) |
+| gpt-oss-20b | Q8_0 k=2880/4096 | MXFP4 k=2880 | D64/64 gqa8 | 18/18 (all ops 63/63) / 18/18 (all ops 63/63) |
 
 Notes on the tables:
 
+- The KV and Compute columns are the server's own buffer lines summed, including the MTP draft context where drafting is on (so they exceed the main-context terms of the formula for those models). Predicted is the formula below.
 - "Peak" is the nvidia-smi maximum during the run minus the idle reading before the server started. "Pages" means the 16K prompt collapsed (18-19 tok/s, or no result after 300 s / the driver reset the context) and the process' shared GPU memory rose past its pinned host buffers: Windows had paged device memory. Where a run pages, the peak is the card's limit, not the footprint.
 - Speed: patched and stock read prompts at the same speed on every dense model (within 1 percent): dense prompt work on Maxwell goes through dequantize + cuBLAS, which no patch changes. Generation after 16K is where the patches act: +13 to +36 percent on the quantized dense models without drafting (phi3.5 +13, llama3.2-1b/3b +16, mistral7b +17, llama3.1-8b +19, twil-8b +29, lfm3 +31, Qwen3.5 9B +35, gemma-4-12b +35), +3 to +5 percent with MTP drafting (dsv4-qwen3.5-9b, defiant-fable: the 2-3 token verify batches use the stock mat-vec path, and defiant-fable's BF16 output layer is not MMVQ). F16/BF16 models (qwen2.5-0.5b, qwen3-0.6b) gain 4 percent: those mat-vecs are not MMVQ and no patch touches them.
 - Qwen4-35B: patched numbers are the serve command (experts in CUDA_Host, pinned by patch 0002); stock cannot place experts there, so its numbers are with `-cmoe` (pageable host memory), which also explains part of the prompt gap.
+- gpt-oss-20b fully on the GPU (10,949 MiB of weights, -c 4096) is the near-limit case: predicted 11,905 MiB against 11,910 free (idle 378 MiB), so the gate (+64 MiB) refuses it. It did load, but the card was within 230 MiB of full and prompt reading fell to 125 tok/s patched and 24 tok/s stock, against 257 / 297 tok/s with the experts in host memory: the refusal is right. With experts in CUDA_Host and a 4,096 MiB cache it fits at 64K (7,842 MiB peak). The `p8192-gpu` row is an earlier run whose 16K prompt did not fit its 8K context; only its footprint counts.
 - Phi-3.5-mini has 32 KV heads of size 96 (no GQA): 384 KiB of KV per token, 12 GiB at 32K. It pages at 32K and 64K; at 20K (the largest context that fits) it runs normally. With `--fit off` the server allocated a 24 GiB KV buffer on the 12 GiB card without complaint; the 16K prompt then ran for 10 minutes and ended in "the launch timed out and was terminated" (TDR). The gate must catch this; the server does not.
 
 ## Output check (item 4)
@@ -208,6 +221,9 @@ Every dense model matches stock on all 5 prompts (first 50 tokens), with and wit
 | qwen4-35b (MTP 2) | 4, 36 | " typeof" 0.483, " `" 0.434 | " `" 0.465 | near-tie |
 | qwen4-35b (no drafting) | 2, 30 | " \n" 0.399, "\n" 0.328 | "\n" 0.407 | near-tie; prompts 0, 1, 3, 4 match |
 | olmoe-1b-7b (both placements) | 0, 33 | "string" 0.510, "s" 0.460 | "s" 0.517 | near-tie |
+| gpt-oss-20b (experts in host memory) | 3, 43 | " compute" 0.228, " sum" 0.216 | " sum" 0.234 | near-tie |
+| gpt-oss-20b (experts in host memory) | 4, 3 | "We" 0.457, "The" 0.454 | "The" 0.460 | near-tie |
+| gpt-oss-20b (all on the GPU) | 4, 31 | " a" 0.236, " code" 0.234 | " code" 0.238 | near-tie |
 | olmoe-1b-7b (both placements) | 1, 13 | " by" 0.498, " until" 0.269 | " until" 0.409 | near-tie under the rule, but a 0.23 gap flipped |
 
 The Qwen4 prompt 1 difference is reproducible (a second pair of runs gave the same tokens; each build matches itself) and appears only with MTP drafting: without drafting the same prompt matches stock. It is a three-way tie (0.345 / 0.322 / 0.285); the earlier tokens are computed in different batch shapes when the two builds accept different drafts, and patch 0007 serves the 2-3 token verify batches in the patched build. Under the rule as written it is a defect; it is not a kernel error (test-backend-ops passes the FLASH_ATTN_EXT decode cases at 1, 2 and 7 tokens and the replayed Qwen4 decode op). Raw probabilities: results/model-matrix/qwen4-35b/probe-p1-t21.txt.
@@ -216,7 +232,7 @@ The OLMoE prompt 1 flip passes the rule but is large: patch 0004 sends MoE promp
 
 ## Patch defects found
 
-1. Patch 0004 (MMQ for MoE on Maxwell) makes OLMoE prompt reading 36 percent slower: 491 against 766 tok/s with experts in host memory, 508 against 790 fully on the GPU. test-backend-ops perf on OLMoE's own expert matmuls at 512 tokens: 14.0-14.5 ms patched against 6.0-6.9 ms stock (results/model-matrix/olmoe-1b-7b/mmid-perf.txt). Qwen4's expert matmuls at 512 tokens are also slower in isolation (5.0-6.4 ms against 3.7-4.4 ms, qwen4-35b/mmid-perf.txt); the end-to-end gain recorded in Phase 1 for Qwen4 comes with the in-graph expert cache and -ub 2048, so 0004 should be re-measured, and restricted to the shape where it wins (for example many experts and few tokens per expert) before the gate admits other MoE models. Decode (1 token) is faster with the patches on both (0003): 76-102 us against 94-122 us per OLMoE expert matmul.
+1. Patch 0004 (MMQ for MoE on Maxwell) makes OLMoE prompt reading 36 percent slower: 491 against 766 tok/s with experts in host memory, 508 against 790 fully on the GPU. test-backend-ops perf on OLMoE's own expert matmuls at 512 tokens: 14.0-14.5 ms patched against 6.0-6.9 ms stock (results/model-matrix/olmoe-1b-7b/mmid-perf.txt). Qwen4's expert matmuls at 512 tokens are also slower in isolation (5.0-6.4 ms against 3.7-4.4 ms, qwen4-35b/mmid-perf.txt); the end-to-end gain recorded in Phase 1 for Qwen4 comes with the in-graph expert cache and -ub 2048. gpt-oss-20b (32 experts, 4 used, MXFP4) reads prompts 13 percent slower patched (257 against 297 tok/s, experts in host memory; the placements differ, CUDA_Host against -cmoe, so this one is not a clean comparison). So 0004 should be re-measured, and restricted to the shape where it wins (for example many experts and few tokens per expert) before the gate admits other MoE models. Decode (1 token) is faster with the patches on both (0003): 76-102 us against 94-122 us per OLMoE expert matmul.
 2. The Qwen4 MTP output difference above (rule violation, three-way tie, drafting only).
 
 No kernel miscompute: on the replayed graph ops of every model, every MUL_MAT, MUL_MAT_ID and FLASH_ATTN_EXT case passes on the patched build (table above). The other failures in those runs (CPY, FILL, GET_ROWS, SSM_CONV, GATED_DELTA_NET on recurrent-state views with random data producing NaN; a ROPE case 1e-10 over its limit; ARGSORT/TOP_K ties) are the same or stock-only on the stock build, so they come from replaying ops out of context, not from the patches. One replayed Qwen4 prompt attention op (8-token groups x 64, mask wider than K) ends in an illegal memory access on both builds, so the Qwen4 prompt attention (0006) is covered only by the built-in cases.
@@ -229,30 +245,30 @@ All sizes in MiB, from the GGUF header and the server arguments (tools/matrix/an
 
     VRAM = W + KV + RS + CB + O + MTP + cache
 
-- W, weights on the GPU: tensor bytes, minus the embedding tables read by GET_ROWS (token_embd, per_layer_token_embd; token_embd stays when the model has no output.weight and uses it as the output layer), minus the expert tensors when they are offloaded (-ot ...exps=CUDA_Host or -cmoe). Matches the server's CUDA0 model buffer exactly on all 20 models.
-- KV (f16): sum over attention layers of n_kv_heads x (d_k + d_v) x 2 bytes x n_ctx_layer. Full-attention layers use ctx; SWA layers use min(ctx, pad256(window + ubatch)); hybrid models (full_attention_interval) have attention only on every n-th layer; Qwen4's compressed layers add ctx/ratio. MTP layers are not in the main context. Matches the KV buffer exactly on all models.
+- W, weights on the GPU: tensor bytes, minus the embedding tables read by GET_ROWS (token_embd, per_layer_token_embd; token_embd stays when the model has no output.weight and uses it as the output layer), minus the expert tensors when they are offloaded (-ot ...exps=CUDA_Host or -cmoe). Matches the server's CUDA0 model buffer exactly on all 21 models.
+- KV (f16): sum over attention layers of n_kv_heads x (d_k + d_v) x 2 bytes x n_ctx_layer. Full-attention layers use ctx; SWA layers use min(ctx, pad256(window + ubatch)) (gpt-oss has no pattern key; llama.cpp makes every second layer SWA); hybrid models (full_attention_interval) have attention only on every n-th layer; Qwen4's compressed layers add ctx/ratio. MTP layers are not in the main context. Matches the KV buffer exactly on all models.
 - RS (recurrent state, Qwen3.5/Qwen4 delta-net): n_recurrent x (time_step_rank x state^2 x 4 + (conv_kernel - 1) x (inner + 2 x groups x state) x 4). Exact without drafting; drafting adds about 8 percent (covered by the MTP term).
 - CB, compute buffer: ub x ctx x 2 (the f16 mask) + ub x 4 x (c x ff + 2 x E x hc), with c = 4 dense, 6 MoE; ff = feed_forward_length, or expert_used x expert_ff for MoE; hc = hyper-connection count (Qwen4: 4, else 1); plus ub x ctx/ratio x 4 for an attention indexer (Qwen4). Upper bound: 0-80 MiB above the measured buffer.
 - O, overhead outside the logged buffers (CUDA context, cuBLAS, the pool for f16 dequantized weights): 160 + 4 x (largest weight matrix elements, output and embeddings excluded) / 2^20, plus 192 for MoE when the expert matmuls do not use MMQ (stock, or `-cmoe` placement).
 - MTP (draft-mtp): draft KV of the nextn layers + ub_d x ctx x 2 + ub_d x 4 x (c x ff + 2 x E x hc) + ub x E x hc x 4 (h_nextn) + 0.1 x RS + 256, with ub_d = --spec-draft-n-ubatch.
 - cache: --moe-cache-mib.
 
-Predicted minus measured peak over the 60 runs that fit: +27 to +240 MiB (0.4 to 3.4 percent), mean +90. It never under-predicts. Worst over-prediction: qwen4-35b stock with -cmoe (+236/+240) and olmoe patched with -cmoe (+236). Every run that paged was predicted above the free VRAM (phi3.5 32K/64K, llama3.1-8b 64K, mistral7b 64K, twil-8b 64K: predicted 11,933-27,402 MiB against 11,358-11,488 free); every run predicted below the free VRAM ran without paging, including twil-8b at 32K (predicted 10,948, peak 10,865, about 600 MiB left).
+Predicted minus measured peak over the 63 runs that fit (no paging, peak more than 400 MiB below the card's total): +27 to +240 MiB (0.5 to 3.4 percent), mean +97. It never under-predicts, including the runs at the card's limit (gpt-oss-20b fully on the GPU: +227 to +441). Worst over-prediction among the fitting runs: qwen4-35b stock with -cmoe (+240), gpt-oss-20b stock (+239), olmoe patched with -cmoe (+236); smallest: qwen3-0.6b at 32K (+27). Every run that paged was predicted above the free VRAM (phi3.5 32K/64K, llama3.1-8b 64K, mistral7b 64K, twil-8b 64K: predicted 11,933-27,402 MiB against 11,358-11,488 free); every run predicted below the free VRAM ran without paging, including twil-8b at 32K (predicted 10,948, peak 10,865, about 600 MiB left).
 
 ## Proposed gate rules (per model class)
 
 1. Card: compute capability 5.2 or 5.3 (unchanged). Pascal stays refused.
-2. Header: refuse an architecture that is not in this matrix (validated: llama, qwen2, qwen3, qwen35, qwen4exp, phi3, granite, gemma4, lfm3, olmoe) unless the owner opts in; drop MTP drafting with a message when nextn_predict_layers > 0 but no `nextn` tensors exist (the server would abort); warn when ctx exceeds the training context.
+2. Header: refuse an architecture that is not in this matrix (validated: llama, qwen2, qwen3, qwen35, qwen4exp, phi3, granite, gemma4, lfm3, olmoe, gpt-oss) unless the owner opts in; drop MTP drafting with a message when nextn_predict_layers > 0 but no `nextn` tensors exist (the server would abort); warn when ctx exceeds the training context.
 3. VRAM, all classes: predicted (formula above) + 64 MiB <= free VRAM at start. The formula's own slack is at least 27 MiB, so at least 91 MiB stays free. On failure print the largest ctx (dense) or --moe-cache-mib (MoE) that fits, computed with the same formula. For the current Qwen4 serve command at 64K this gives 11,242 + 64 = 11,306 MiB against 11,358 free: passes, as the fixed 5,450 + 128 rule did.
    - Dense, no MTP: W + KV + RS + CB + O.
    - Dense with MTP: add the MTP term (dsv4 at 64K: 8,836 predicted, 8,639 peak).
    - MoE with experts offloaded: W excludes experts, add the cache; the 192 MiB term when the placement is -cmoe.
    - Models whose KV dominates (no GQA, e.g. Phi-3.5: 384 KiB/token; Llama/Mistral 8B: 128 KiB/token) will be refused at 64K and admitted at a smaller ctx; the message should say so.
-4. Kernel self-test per model: the cases for the model's own types and shapes, not Qwen4's. From the tensor list: MUL_MAT for each quantized weight type at n = 1 (patch 0003; F16/BF16/F32 weights skip it), MUL_MAT_ID for each expert type at n = 1 and at a prompt batch (0003, 0004), FLASH_ATTN_EXT at D 256 with GQA a multiple of 8 only (0006/0007; none of the other models dispatches there: Qwen3.5 has GQA 4, Gemma 4 GQA 2 at D 256 and D 512 at GQA 16). The replay route used here (test-export-graph-ops + test-backend-ops --test-file, filtered to these three ops) works for every model and passes on all of them; the gate should filter to those ops because other replayed ops fail on stock too.
+4. Kernel self-test per model: the cases for the model's own types and shapes, not Qwen4's. From the tensor list: MUL_MAT for each quantized weight type at n = 1 (patch 0003; F16/BF16/F32 weights skip it), MUL_MAT_ID for each expert type at n = 1 and at a prompt batch (0003, 0004), FLASH_ATTN_EXT at D 256 with GQA a multiple of 8 only (0006/0007; none of the other models dispatches there: Qwen3.5 has GQA 4, Gemma 4 GQA 2 at D 256 and D 512 at GQA 16, gpt-oss D 64 at GQA 8). MXFP4 (gpt-oss experts) goes through 0003 at 1 token and 0004 in batches and is not in the current gate's cases. The replay route used here (test-export-graph-ops + test-backend-ops --test-file, filtered to these three ops) works for every model and passes on all of them; the gate should filter to those ops because other replayed ops fail on stock too.
 5. MoE other than Qwen4: until patch 0004 is restricted to the shapes where it wins, either admit with a printed warning that prompt reading may be slower than stock (OLMoE: 36 percent), or refuse.
 
 ## Not measured
 
-- gpt-oss-20b and Qwen2.5-14B: GPTOSS_STATUS
+- Qwen2.5-14B (not downloaded, see Models). A Mistral/Ministral model other than Mistral-7B v0.3 (Ministral 8B is the same llama graph).
 - Prompts longer than 16K at 64K context (the KV and compute buffers are allocated at start, so the peak does not grow with the prompt; generation speed at 48K+ was measured for Qwen4 only in Phase 2).
 - Other cards; a cold start after reboot.

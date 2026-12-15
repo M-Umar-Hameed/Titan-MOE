@@ -22,6 +22,8 @@ def coverage(h):
     L = h["n_layer"]; kv = h["n_head_kv"]; kv = kv if isinstance(kv, list) else [kv] * L
     kl = h["key_length"] or h["n_embd"] // nh; vl = h["value_length"] or kl
     pat = h["swa_pattern"] if h["sliding_window"] else None
+    if a == "gpt-oss":
+        pat = [i % 2 == 0 for i in range(L)]
     shapes = set()
     for i in range(L):
         if not kv[i] or (h["full_attention_interval"] and (i + 1) % h["full_attention_interval"] and i < L - (h["nextn_predict_layers"] or 0)):
@@ -66,7 +68,7 @@ def main():
     print("|---|---|---|---|---|")
     for s in A.heads:
         rr = runs(s)
-        for pl, sl, cf in (("p32768", "s32768", "compare.txt"), ("p20480", "s20480", "compare-20480.txt"), ("p32768-nomtp", "s32768-nomtp", "compare-nomtp.txt"), ("p32768-rep", "s32768-rep", "compare-rep.txt"), ("p32768-gpu", "s32768-gpu", "compare-gpu.txt")):
+        for pl, sl, cf in (("p32768", "s32768", "compare.txt"), ("p20480", "s20480", "compare-20480.txt"), ("p32768-nomtp", "s32768-nomtp", "compare-nomtp.txt"), ("p32768-rep", "s32768-rep", "compare-rep.txt"), ("p32768-gpu", "s32768-gpu", "compare-gpu.txt"), ("p4096-gpu", "s4096-gpu", "compare-gpu.txt")):
             if pl not in rr or sl not in rr: continue
             pp, ss = rr[pl], rr[sl]
             c = open(f"{R}/{s}/{cf}").read().strip().splitlines()[-1] if os.path.exists(f"{R}/{s}/{cf}") else ""

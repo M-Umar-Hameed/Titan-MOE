@@ -82,7 +82,7 @@ try {
 
   const { text } = readCorpus();
   const count = async (s) => (await fetchJson(`${URL_}/tokenize`, { content: s })).tokens.length;
-  const prompt = await buildPrompt(text, 16384, count, `matrix ${opt.label} ${Date.now()}`);
+  const prompt = await buildPrompt(text, Number(opt.tokens ?? 16384), count, `matrix ${opt.label} ${Date.now()}`);
   // ponytail: 300 s cap; the slowest model that fits reads 16K in about 110 s, a paging run takes 10 to 30 min
   const r = await Promise.race([
     fetchJson(`${URL_}/completion`, { prompt, n_predict: 128, temperature: 0, cache_prompt: false, ignore_eos: true }),
