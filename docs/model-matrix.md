@@ -116,32 +116,32 @@ Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b sa
 | gemma-4-12b | p32768 | 6777 | 1472 | 0 | 650 | 0 | 9245 | 9302 | +57 | 106.6 |  |
 | gemma-4-12b | p65536 | 6777 | 1984 | 0 | 778 | 0 | 9884 | 9942 | +58 | 106.6 |  |
 | gemma-4-12b | s32768 | 6777 | 1472 | 0 | 650 | 0 | 9232 | 9302 | +70 | 106.6 |  |
-| qwen4-35b | p32768-nomtp | 2324 | 800 | 63 | 507 | 5632 | 9545 | 9619 | +74 | 255.9 |  |
-| qwen4-35b | p32768-rep | 2357 | 880 | 68 | 744 | 5632 | 10062 | 10138 | +76 | 237.2 |  |
-| qwen4-35b | p32768 | 2357 | 880 | 68 | 744 | 5632 | 10056 | 10138 | +82 | 239.0 |  |
-| qwen4-35b | p65536 | 2357 | 1760 | 68 | 932 | 5632 | 11107 | 11242 | +135 | 238.8 |  |
-| qwen4-35b | s32768-nomtp | 2324 | 800 | 63 | 507 | 5632 | 9605 | 9811 | +206 | 224.6 |  |
-| qwen4-35b | s32768-rep | 2357 | 880 | 68 | 744 | 5632 | 10090 | 10330 | +240 | 210.6 |  |
-| qwen4-35b | s32768 | 2357 | 880 | 68 | 744 | 5632 | 10094 | 10330 | +236 | 210.1 |  |
-| olmoe-1b-7b | p32768-cmoe | 241 | 4096 | 0 | 489 | 2048 | 7061 | 7297 | +236 | 493.3 |  |
-| olmoe-1b-7b | p32768-gpu | 3961 | 4096 | 0 | 448 | 0 | 8667 | 8777 | +110 | 508.3 |  |
-| olmoe-1b-7b | p32768 | 241 | 4096 | 0 | 489 | 2048 | 7032 | 7105 | +73 | 490.6 |  |
-| olmoe-1b-7b | p65536 | 241 | 8192 | 0 | 617 | 2048 | 11256 | 11329 | +73 | 491.3 |  |
-| olmoe-1b-7b | s32768-gpu | 3961 | 4096 | 0 | 448 | 0 | 8823 | 8969 | +146 | 790.0 |  |
+| qwen4-35b | p32768-nomtp | 2324 | 800 | 63 | 507 | 5632 | 9662 | 9619 | -43 | 260.7 |  |
+| qwen4-35b | p32768-rep | 2357 | 880 | 68 | 744 | 5632 | 10198 | 10138 | -60 | 244.0 |  |
+| qwen4-35b | p32768 | 2357 | 880 | 68 | 744 | 5632 | 10133 | 10138 | +5 | 244.0 |  |
+| qwen4-35b | p65536 | 2357 | 1760 | 68 | 932 | 5632 | 10962 | 11242 | +280 | 244.8 |  |
+| qwen4-35b | s32768-nomtp | 2324 | 800 | 63 | 507 | 5632 | 9608 | 9811 | +203 | 219.5 |  |
+| qwen4-35b | s32768-rep | 2357 | 880 | 68 | 744 | 5632 | 10105 | 10330 | +225 | 206.2 |  |
+| qwen4-35b | s32768 | 2357 | 880 | 68 | 744 | 5632 | 10181 | 10330 | +149 | 205.9 |  |
+| olmoe-1b-7b | p32768-cmoe | 241 | 4096 | 0 | 489 | 2048 | 7208 | 7297 | +89 | 775.4 |  |
+| olmoe-1b-7b | p32768-gpu | 3961 | 4096 | 0 | 448 | 0 | 8831 | 8777 | -54 | 793.8 |  |
+| olmoe-1b-7b | p32768 | 241 | 4096 | 0 | 489 | 2048 | 7196 | 7105 | -91 | 773.1 |  |
+| olmoe-1b-7b | p65536 | 241 | 8192 | 0 | 617 | 2048 | 11158 | 11329 | +171 | 741.8 |  |
+| olmoe-1b-7b | s32768-gpu | 3961 | 4096 | 0 | 448 | 0 | 8828 | 8969 | +141 | 791.7 |  |
 | olmoe-1b-7b | s32768-ot | 0 | 0 | 0 | 0 | 2048 | 0 | 7297 | +7297 |  |  |
-| olmoe-1b-7b | s32768 | 241 | 4096 | 0 | 489 | 2048 | 7191 | 7297 | +106 | 765.8 |  |
+| olmoe-1b-7b | s32768 | 241 | 4096 | 0 | 489 | 2048 | 7191 | 7297 | +106 | 765.0 |  |
 | dsv4-qwen3.5-9b-unc-nomtp | p32768 | 4812 | 1024 | 50 | 544 | 0 | 6736 | 6815 | +79 | 190.3 |  |
 | dsv4-qwen3.5-9b-unc-nomtp | p65536 | 4812 | 2048 | 50 | 672 | 0 | 7913 | 7967 | +54 | 189.5 |  |
 | dsv4-qwen3.5-9b-unc-nomtp | s32768 | 4812 | 1024 | 50 | 544 | 0 | 6753 | 6815 | +62 | 190.4 |  |
 | llama3.2-3b-q5 | p32768 | 2207 | 3584 | 0 | 416 | 0 | 6413 | 6479 | +66 | 329.0 |  |
 | llama3.2-3b-q5 | p65536 | 2207 | 7168 | 0 | 544 | 0 | 10144 | 10191 | +47 | 330.5 |  |
 | llama3.2-3b-q5 | s32768 | 2207 | 3584 | 0 | 416 | 0 | 6409 | 6479 | +70 | 333.2 |  |
-| gpt-oss-20b | p32768 | 1242 | 822 | 0 | 564 | 4096 | 6939 | 7078 | +139 | 257.3 |  |
-| gpt-oss-20b | p4096-gpu | 10949 | 150 | 0 | 408 | 0 | 11678 | 11905 | +227 | 125.3 |  |
-| gpt-oss-20b | p65536 | 1242 | 1590 | 0 | 692 | 4096 | 7842 | 7974 | +132 | 259.8 |  |
+| gpt-oss-20b | p32768 | 1242 | 822 | 0 | 564 | 4096 | 7258 | 7078 | -180 | 281.4 |  |
+| gpt-oss-20b | p4096-gpu | 10949 | 150 | 0 | 408 | 0 | 11305 | 11905 | +600 | 112.9 | yes |
+| gpt-oss-20b | p65536 | 1242 | 1590 | 0 | 692 | 4096 | 8099 | 7974 | -125 | 288.9 |  |
 | gpt-oss-20b | p8192-gpu | 10949 | 246 | 0 | 424 | 0 | 11576 | 12017 | +441 |  |  |
-| gpt-oss-20b | s32768 | 1242 | 822 | 0 | 564 | 4096 | 7031 | 7270 | +239 | 296.9 |  |
-| gpt-oss-20b | s4096-gpu | 10949 | 150 | 0 | 408 | 0 | 11714 | 12097 | +383 | 24.0 | yes |
+| gpt-oss-20b | s32768 | 1242 | 822 | 0 | 564 | 4096 | 7016 | 7270 | +254 | 286.3 |  |
+| gpt-oss-20b | s4096-gpu | 10949 | 150 | 0 | 408 | 0 | 11617 | 12097 | +480 | 13.7 | yes |
 
 ### Speed and output, patched vs stock (same flags, -c 32768 unless noted)
 
@@ -164,15 +164,15 @@ Two models need `--override-kv <arch>.context_length=int:65536` (qwen2.5-0.5b sa
 | dsv4-qwen3.5-9b-unc 32768 |  /  |  /  |  /  | Node.js v24.18.0 |
 | defiant-fable-9b 32768 | 181.1 / 181.6 | 17.7 / 17.2 | 23.2 / 22.7 | match, match, match, match, match |
 | gemma-4-12b 32768 | 106.6 / 106.6 | 14.9 / 11.0 | 17.2 / 12.4 | match, match, match, match, match |
-| qwen4-35b 32768 | 239.0 / 210.1 | 32.4 / 27.6 | 32.6 / 29.7 | tie@8, DIFF@21, match, tie@17, tie@36 |
-| qwen4-35b 32768-nomtp | 255.9 / 224.6 | 26.3 / 20.4 | 27.6 / 21.8 | match, match, tie@30, match, match |
-| qwen4-35b 32768-rep | 237.2 / 210.6 | 34.2 / 30.0 | 32.6 / 30.5 | tie@8, DIFF@21, match, tie@17, tie@36 |
-| olmoe-1b-7b 32768 | 490.6 / 765.8 | 59.3 / 48.7 | 84.0 / 61.3 | tie@33, tie@13, match, match, match |
-| olmoe-1b-7b 32768-gpu | 508.3 / 790.0 | 62.8 / 52.0 | 133.7 / 98.0 | tie@33, tie@13, match, match, match |
+| qwen4-35b 32768 | 244.0 / 205.9 | 33.0 / 29.2 | 32.4 / 29.3 | tie@8, DIFF@21, match, tie@17, tie@36 |
+| qwen4-35b 32768-nomtp | 260.7 / 219.5 | 27.0 / 20.4 | 28.3 / 21.9 | match, match, tie@30, match, match |
+| qwen4-35b 32768-rep | 244.0 / 206.2 | 31.8 / 29.2 | 31.9 / 29.6 | tie@8, DIFF@21, match, tie@17, tie@36 |
+| olmoe-1b-7b 32768 | 773.1 / 765.0 | 59.4 / 49.0 | 84.3 / 61.6 | tie@33, tie@13, match, match, match |
+| olmoe-1b-7b 32768-gpu | 793.8 / 791.7 | 62.6 / 51.9 | 133.2 / 97.8 | tie@33, tie@13, match, match, match |
 | dsv4-qwen3.5-9b-unc-nomtp 32768 | 190.3 / 190.4 | 23.1 / 17.0 | 25.3 / 18.2 | match, match, match, match, match |
 | llama3.2-3b-q5 32768 | 329.0 / 333.2 | 26.0 / 22.2 | 53.1 / 39.8 | match, match, match, match, match |
-| gpt-oss-20b 32768 | 257.3 / 296.9 | 23.1 / 19.7 | 21.5 / 19.0 | match, match, match, tie@43, tie@3 |
-| gpt-oss-20b 4096-gpu | 125.3 / 24.0 | 47.7 / 34.7 | 49.9 / 36.2 | match, match, match, match, tie@31 |
+| gpt-oss-20b 32768 | 281.4 / 286.3 | 22.8 / 19.4 | 21.6 / 18.5 | match, match, match, tie@43, tie@3 |
+| gpt-oss-20b 4096-gpu | 112.9 / 13.7 | 44.9 / 32.7 | 48.3 / 34.8 | match, match, match, match, tie@31 |
 
 ### Kernel shapes the patches touch (from the tensor list)
 
@@ -205,8 +205,8 @@ Notes on the tables:
 - The KV and Compute columns are the server's own buffer lines summed, including the MTP draft context where drafting is on (so they exceed the main-context terms of the formula for those models). Predicted is the formula below.
 - "Peak" is the nvidia-smi maximum during the run minus the idle reading before the server started. "Pages" means the 16K prompt collapsed (18-19 tok/s, or no result after 300 s / the driver reset the context) and the process' shared GPU memory rose past its pinned host buffers: Windows had paged device memory. Where a run pages, the peak is the card's limit, not the footprint.
 - Speed: patched and stock read prompts at the same speed on every dense model (within 1 percent): dense prompt work on Maxwell goes through dequantize + cuBLAS, which no patch changes. Generation after 16K is where the patches act: +13 to +36 percent on the quantized dense models without drafting (phi3.5 +13, llama3.2-1b/3b +16, mistral7b +17, llama3.1-8b +19, twil-8b +29, lfm3 +31, Qwen3.5 9B +35, gemma-4-12b +35), +3 to +5 percent with MTP drafting (dsv4-qwen3.5-9b, defiant-fable: the 2-3 token verify batches use the stock mat-vec path, and defiant-fable's BF16 output layer is not MMVQ). F16/BF16 models (qwen2.5-0.5b, qwen3-0.6b) gain 4 percent: those mat-vecs are not MMVQ and no patch touches them.
-- Qwen4-35B: patched numbers are the serve command (experts in CUDA_Host, pinned by patch 0002); stock cannot place experts there, so its numbers are with `-cmoe` (pageable host memory), which also explains part of the prompt gap.
-- gpt-oss-20b fully on the GPU (10,949 MiB of weights, -c 4096) is the near-limit case: predicted 11,905 MiB against 11,910 free (idle 378 MiB), so the gate (+64 MiB) refuses it. It did load, but the card was within 230 MiB of full and prompt reading fell to 125 tok/s patched and 24 tok/s stock, against 257 / 297 tok/s with the experts in host memory: the refusal is right. With experts in CUDA_Host and a 4,096 MiB cache it fits at 64K (7,842 MiB peak). The `p8192-gpu` row is an earlier run whose 16K prompt did not fit its 8K context; only its footprint counts.
+- Qwen4-35B: patched numbers are the serve command (experts in CUDA_Host, pinned by patch 0002); stock cannot place experts there, so its numbers are with `-cmoe` (pageable host memory), which also explains part of the prompt gap (re-measured 2026-12-15: 244 against 206 tok/s, 19 percent; before, 239 against 210).
+- gpt-oss-20b fully on the GPU (10,949 MiB of weights, -c 4096) is the near-limit case: predicted 11,905 MiB against 11,910 free (idle 378 MiB at the first run), so the gate (+64 MiB) refuses it. It did load, but the card was within 230 MiB of full and prompt reading fell to 125 tok/s patched and 24 tok/s stock, against 257 / 297 tok/s with the experts in host memory: the refusal is right. Re-measured 2026-12-15 on the build with 0004 restricted (idle 824 / 537 MiB): 113 patched (271 MiB of shared GPU memory used, so it paged a little) and 14 stock, against 281 / 286 with the experts in host memory. With experts in CUDA_Host and a 4,096 MiB cache it fits at 64K (8,099 MiB peak). The `p8192-gpu` row is an earlier run whose 16K prompt did not fit its 8K context; only its footprint counts.
 - Phi-3.5-mini has 32 KV heads of size 96 (no GQA): 384 KiB of KV per token, 12 GiB at 32K. It pages at 32K and 64K; at 20K (the largest context that fits) it runs normally. With `--fit off` the server allocated a 24 GiB KV buffer on the 12 GiB card without complaint; the 16K prompt then ran for 10 minutes and ended in "the launch timed out and was terminated" (TDR). The gate must catch this; the server does not.
 
 ## Output check (item 4)
@@ -232,7 +232,7 @@ The OLMoE prompt 1 flip passes the rule but is large: patch 0004 sends MoE promp
 
 ## Patch defects found
 
-1. Patch 0004 (MMQ for MoE on Maxwell) made OLMoE prompt reading 36 percent slower: 491 against 766 tok/s with experts in host memory, 508 against 790 fully on the GPU; gpt-oss-20b 13 percent (257 against 297). Fixed 2026-12-15 (docs/phase3-notes.md, "Patch 0004 restricted"): Q2_K/Q4_K/Q5_K/Q6_K MMQ on Maxwell turns 1.5-2.7x slower than dequantize + cuBLAS once each expert gets many tokens, and OLMoE's -ub 2048 batches give 256 per expert; 0004 now uses MMQ only while tokens < k x n_experts (k 4 for Q2_K, 8 for Q4_K/Q5_K/Q6_K, 64 otherwise). Rerun: OLMoE 776 against 768 tok/s, gpt-oss 291 against 297 (292 with the same -cmoe placement), Qwen4 worst r46 0.0641 to 0.0608. The earlier isolated numbers (mmid-perf.txt: Qwen4 expert matmuls slower with MMQ) were an artefact of the replayed ops: test_generic_op routes every token to experts 0-7, 512 tokens per expert. With random routing Qwen4's IQ3_S/IQ4_XS expert matmuls are 2-5x faster with MMQ at 128-2048 tokens. Decode (1 token) is faster with the patches on both (0003): 76-102 us against 94-122 us per OLMoE expert matmul.
+1. Patch 0004 (MMQ for MoE on Maxwell) made OLMoE prompt reading 36 percent slower: 491 against 766 tok/s with experts in host memory, 508 against 790 fully on the GPU; gpt-oss-20b 13 percent (257 against 297). Fixed 2026-12-15 (docs/phase3-notes.md, "Patch 0004 restricted"): Q2_K/Q4_K/Q5_K/Q6_K MMQ on Maxwell turns 1.5-2.7x slower than dequantize + cuBLAS once each expert gets many tokens, and OLMoE's -ub 2048 batches give 256 per expert; 0004 now uses MMQ only while tokens < k x n_experts (k 4 for Q2_K, 8 for Q4_K/Q5_K/Q6_K, 64 otherwise). Rerun: OLMoE 776 against 768 tok/s, gpt-oss 291 against 297 (292 with the same -cmoe placement), Qwen4 worst r46 0.0641 to 0.0608. Full matrix re-measure on the restricted build (2026-12-15, tables above): OLMoE 773 against 765 tok/s (794 / 792 fully on the GPU), gpt-oss-20b 281 against 286, Qwen4 244 against 206 (stock uses -cmoe); generation after 16K and the output check are unchanged (the same near-ties and the same Qwen4 DIFF@21). The earlier isolated numbers (mmid-perf.txt: Qwen4 expert matmuls slower with MMQ) were an artefact of the replayed ops: test_generic_op routes every token to experts 0-7, 512 tokens per expert. With random routing Qwen4's IQ3_S/IQ4_XS expert matmuls are 2-5x faster with MMQ at 128-2048 tokens. Decode (1 token) is faster with the patches on both (0003): 76-102 us against 94-122 us per OLMoE expert matmul.
 2. The Qwen4 MTP output difference above (rule violation, three-way tie, drafting only).
 
 No kernel miscompute: on the replayed graph ops of every model, every MUL_MAT, MUL_MAT_ID and FLASH_ATTN_EXT case passes on the patched build (table above). The other failures in those runs (CPY, FILL, GET_ROWS, SSM_CONV, GATED_DELTA_NET on recurrent-state views with random data producing NaN; a ROPE case 1e-10 over its limit; ARGSORT/TOP_K ties) are the same or stock-only on the stock build, so they come from replaying ops out of context, not from the patches. One replayed Qwen4 prompt attention op (8-token groups x 64, mask wider than K) ends in an illegal memory access on both builds, so the Qwen4 prompt attention (0006) is covered only by the built-in cases.
@@ -253,7 +253,7 @@ All sizes in MiB, from the GGUF header and the server arguments (tools/matrix/an
 - MTP (draft-mtp): draft KV of the nextn layers + ub_d x ctx x 2 + ub_d x 4 x (c x ff + 2 x E x hc) + ub x E x hc x 4 (h_nextn) + 0.1 x RS + 256, with ub_d = --spec-draft-n-ubatch.
 - cache: --moe-cache-mib.
 
-Predicted minus measured peak over the 63 runs that fit (no paging, peak more than 400 MiB below the card's total): +27 to +240 MiB (0.5 to 3.4 percent), mean +97. It never under-predicts, including the runs at the card's limit (gpt-oss-20b fully on the GPU: +227 to +441). Worst over-prediction among the fitting runs: qwen4-35b stock with -cmoe (+240), gpt-oss-20b stock (+239), olmoe patched with -cmoe (+236); smallest: qwen3-0.6b at 32K (+27). Every run that paged was predicted above the free VRAM (phi3.5 32K/64K, llama3.1-8b 64K, mistral7b 64K, twil-8b 64K: predicted 11,933-27,402 MiB against 11,358-11,488 free); every run predicted below the free VRAM ran without paging, including twil-8b at 32K (predicted 10,948, peak 10,865, about 600 MiB left).
+Predicted minus measured peak over the 63 runs that fit (no paging, peak more than 400 MiB below the card's total; the 2026-12-15 re-measure of the three MoE models replaced 18 of them): -180 to +280 MiB, mean +78. The buffers the server reports are identical to the first measurement, but nvidia-smi peaks were 50 to 320 MiB higher on the patched MoE runs (desktop idle 650-980 MiB against 460-500 before, and the server's own dedicated memory read 70-165 MiB higher), so six patched MoE rows now sit 5 to 180 MiB over the prediction: gpt-oss-20b -180 / -125, olmoe -91 / -54, qwen4 -60 / -43. Before the re-measure the formula never under-predicted; with that spread the +64 MiB gate margin does not cover a run next to the card's limit, and a margin of 256 MiB would. The runs at the card's limit (gpt-oss-20b fully on the GPU) were +441 in the first run and now page. Worst over-prediction among the fitting runs: qwen4-35b patched at 64K (+280), gpt-oss-20b stock (+254), qwen4-35b stock (+225 to +203); smallest non-negative: qwen4-35b patched at 32K (+5). Every run that paged was predicted above the free VRAM (phi3.5 32K/64K, llama3.1-8b 64K, mistral7b 64K, twil-8b 64K: predicted 11,933-27,402 MiB against 11,358-11,488 free); every run predicted below the free VRAM ran without paging, including twil-8b at 32K (predicted 10,948, peak 10,865, about 600 MiB left).
 
 ## Proposed gate rules (per model class)
 
