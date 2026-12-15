@@ -1,0 +1,271 @@
+diff --git a/ggml/src/ggml-cuda/fattn-maxwell.cu b/ggml/src/ggml-cuda/fattn-maxwell.cu
+index d9c183272..b7e11a757 100644
+--- a/ggml/src/ggml-cuda/fattn-maxwell.cu
++++ b/ggml/src/ggml-cuda/fattn-maxwell.cu
+@@ -11,6 +11,7 @@
+ #define FMX_DC   64 // K/Q values per KQ stage
+ #define FMX_VC   32 // V rows per VKQ stage
+ 
++template<int ncols2>
+ __launch_bounds__(256, 1)
+ static __global__ void flash_attn_maxwell_d256(
+         const float2 * Q_ptr,
+@@ -40,7 +41,7 @@ static __global__ void flash_attn_maxwell_d256(
+     GGML_UNUSED_VARS(sinks_ptr, KV_rows_ptr, max_bias, m0, m1, n_head_log2, logit_softcap,
+         ne00, ne03, ne10, ne12, ne13, ne31, ne32, s13, s23, bias);
+ 
+-    constexpr int ncols2 = 8;
++    static_assert(ncols2 == 4 || ncols2 == 8, "unsupported ncols2");
+ 
+     const int lane = threadIdx.x;
+     const int w    = threadIdx.y;
+@@ -77,7 +78,7 @@ static __global__ void flash_attn_maxwell_d256(
+     const int ld_d = (tid >> 6)*ld_n;
+     const int q_row = fastmodulo(col_Q_0 + ld_r/ncols2, ne01);
+     const float * Q_ld = Qf + int64_t(ld_r % ncols2)*(2*s02) + int64_t(q_row)*(2*s01) + ld_d;
+-    const half2 * mask_row = (const half2 *) (maskh + int64_t(fastmodulo(col_Q_0 + cg/2, ne01))*s31);
++    const half2 * mask_row = (const half2 *) (maskh + int64_t(fastmodulo(col_Q_0 + cg/(ncols2/4), ne01))*s31);
+ 
+     // VKQ mapping: 8 columns (one token) x 8 values.
+     const int oc  = (w >> 1)*16 + (lane & 1)*8;
+@@ -289,15 +290,16 @@ static __global__ void flash_attn_maxwell_d256(
+     }
+     __syncthreads();
+ 
+-    const int j = col_Q_0 + oc/ncols2;
+-    if (j >= int(ne01.z)) {
+-        return;
+-    }
+ #pragma unroll
+     for (int i = 0; i < 8; ++i) {
++        const int j = col_Q_0 + (oc + i)/ncols2;
++        if (j >= int(ne01.z)) {
++            continue;
++        }
++        const int h = (oc + i) % ncols2;
+         const float colsum = red[oc + i] + red[FMX_NC + oc + i];
+         const float rowsum = gridDim.y == 1 ? colsum : 1.0f;
+-        const int j_dst_unrolled = ((sequence*int(ne01.z) + j)*ne02 + head0 + i)*gridDim.y + blockIdx.y;
++        const int j_dst_unrolled = ((sequence*int(ne01.z) + j)*ne02 + head0 + h)*gridDim.y + blockIdx.y;
+         float4 a = VKQ[i][0];
+         float4 b = VKQ[i][1];
+         a.x = fattn_normalize(a.x, rowsum); a.y = fattn_normalize(a.y, rowsum); a.z = fattn_normalize(a.z, rowsum); a.w = fattn_normalize(a.w, rowsum);
+@@ -324,6 +326,7 @@ static __global__ void flash_attn_maxwell_d256(
+ #define FMXV_NW 4
+ #define FMXV_T 32
+ 
++template<int ncols2>
+ __launch_bounds__(FMXV_NW*32, 2)
+ static __global__ void flash_attn_maxwell_d256_dec(
+         const float2 * Q_ptr,
+@@ -353,7 +356,7 @@ static __global__ void flash_attn_maxwell_d256_dec(
+     GGML_UNUSED_VARS(sinks_ptr, KV_rows_ptr, max_bias, m0, m1, n_head_log2, logit_softcap,
+         ne00, ne03, ne10, ne13, ne31, ne32, s32, bias);
+ 
+-    constexpr int ncols2 = 8;
++    static_assert(ncols2 == 4 || ncols2 == 8, "unsupported ncols2");
+     constexpr int nbatch = FMXV_NW*FMXV_T;
+ 
+     const int lane = threadIdx.x;
+@@ -404,7 +407,7 @@ static __global__ void flash_attn_maxwell_d256_dec(
+ 
+     const bool b4 = lane & 16;
+     const bool b3 = lane & 8;
+-    const bool b2 = lane & 4;
++    [[maybe_unused]] const bool b2 = lane & 4;
+ 
+     for (int k0 = blockIdx.y*nbatch + w*FMXV_T; k0 < k_max; k0 += gridDim.y*nbatch) {
+         const float mlane = __half2float(maskh[k0 + lane]);
+@@ -426,33 +429,53 @@ static __global__ void flash_attn_maxwell_d256_dec(
+                     v[h] += q[h][i]*kf[i];
+                 }
+             }
+-            // Sum over the 32 lanes, halving the number of heads per lane at each step: lane l ends with head l/4.
+-            float a[4];
++            // Sum over the 32 lanes, halving the number of heads per lane at each step.
++            if constexpr (ncols2 == 8) {
++                float a[4];
+ #pragma unroll
+-            for (int i = 0; i < 4; ++i) {
+-                const float send = b4 ? v[i] : v[i + 4];
+-                a[i] = (b4 ? v[i + 4] : v[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 16, 32);
+-            }
+-            float c[2];
++                for (int i = 0; i < 4; ++i) {
++                    const float send = b4 ? v[i] : v[i + 4];
++                    a[i] = (b4 ? v[i + 4] : v[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 16, 32);
++                }
++                float c[2];
+ #pragma unroll
+-            for (int i = 0; i < 2; ++i) {
+-                const float send = b3 ? a[i] : a[i + 2];
+-                c[i] = (b3 ? a[i + 2] : a[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 8, 32);
+-            }
+-            float d = (b2 ? c[1] : c[0]) + __shfl_xor_sync(0xFFFFFFFF, b2 ? c[0] : c[1], 4, 32);
+-            d += __shfl_xor_sync(0xFFFFFFFF, d, 2, 32);
+-            d += __shfl_xor_sync(0xFFFFFFFF, d, 1, 32);
+-            if ((lane & 3) == 0) {
+-                Sw[r*ncols2 + lane/4] = d;
++                for (int i = 0; i < 2; ++i) {
++                    const float send = b3 ? a[i] : a[i + 2];
++                    c[i] = (b3 ? a[i + 2] : a[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 8, 32);
++                }
++                float d = (b2 ? c[1] : c[0]) + __shfl_xor_sync(0xFFFFFFFF, b2 ? c[0] : c[1], 4, 32);
++                d += __shfl_xor_sync(0xFFFFFFFF, d, 2, 32);
++                d += __shfl_xor_sync(0xFFFFFFFF, d, 1, 32);
++                if ((lane & 3) == 0) {
++                    Sw[r*ncols2 + lane/4] = d;
++                }
++            } else {
++                float c[2];
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++                    const float send = b4 ? v[i] : v[i + 2];
++                    c[i] = (b4 ? v[i + 2] : v[i]) + __shfl_xor_sync(0xFFFFFFFF, send, 16, 32);
++                }
++                float d = (b3 ? c[1] : c[0]) + __shfl_xor_sync(0xFFFFFFFF, b3 ? c[0] : c[1], 8, 32);
++                d += __shfl_xor_sync(0xFFFFFFFF, d, 4, 32);
++                d += __shfl_xor_sync(0xFFFFFFFF, d, 2, 32);
++                d += __shfl_xor_sync(0xFFFFFFFF, d, 1, 32);
++                if ((lane & 7) == 0) {
++                    Sw[r*ncols2 + lane/8] = d;
++                }
+             }
+         }
+         __syncwarp();
+ 
+         // Softmax over the tile, lane = KV row:
+         {
++            float s[ncols2];
+             const float4 s0 = *(const float4 *) &Sw[lane*ncols2 + 0];
+-            const float4 s1 = *(const float4 *) &Sw[lane*ncols2 + 4];
+-            float s[ncols2] = {s0.x, s0.y, s0.z, s0.w, s1.x, s1.y, s1.z, s1.w};
++            s[0] = s0.x; s[1] = s0.y; s[2] = s0.z; s[3] = s0.w;
++            if constexpr (ncols2 == 8) {
++                const float4 s1 = *(const float4 *) &Sw[lane*ncols2 + 4];
++                s[4] = s1.x; s[5] = s1.y; s[6] = s1.z; s[7] = s1.w;
++            }
+ #pragma unroll
+             for (int h = 0; h < ncols2; ++h) {
+                 s[h] += mlane;
+@@ -473,7 +496,9 @@ static __global__ void flash_attn_maxwell_d256_dec(
+             }
+             __syncwarp();
+             *(float4 *) &Sw[lane*ncols2 + 0] = make_float4(s[0], s[1], s[2], s[3]);
+-            *(float4 *) &Sw[lane*ncols2 + 4] = make_float4(s[4], s[5], s[6], s[7]);
++            if constexpr (ncols2 == 8) {
++                *(float4 *) &Sw[lane*ncols2 + 4] = make_float4(s[4], s[5], s[6], s[7]);
++            }
+         }
+         __syncwarp();
+ 
+@@ -485,9 +510,13 @@ static __global__ void flash_attn_maxwell_d256_dec(
+             const float2 v2f = __half22float2(*(const half2 *) &vr.z);
+             const float2 v3f = __half22float2(*(const half2 *) &vr.w);
+             const float vf[8] = {v0f.x, v0f.y, v1f.x, v1f.y, v2f.x, v2f.y, v3f.x, v3f.y};
++            float p[ncols2];
+             const float4 p0 = *(const float4 *) &Sw[r*ncols2 + 0];
+-            const float4 p1 = *(const float4 *) &Sw[r*ncols2 + 4];
+-            const float p[ncols2] = {p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w};
++            p[0] = p0.x; p[1] = p0.y; p[2] = p0.z; p[3] = p0.w;
++            if constexpr (ncols2 == 8) {
++                const float4 p1 = *(const float4 *) &Sw[r*ncols2 + 4];
++                p[4] = p1.x; p[5] = p1.y; p[6] = p1.z; p[7] = p1.w;
++            }
+ #pragma unroll
+             for (int h = 0; h < ncols2; ++h) {
+ #pragma unroll
+@@ -579,9 +608,10 @@ bool ggml_cuda_flash_attn_ext_maxwell(ggml_backend_cuda_context & ctx, ggml_tens
+     float params[3];
+     memcpy(params, dst->op_params, sizeof(params)); // scale, max_bias, logit_softcap
+ 
++    const int gqa = Q->ne[2] / K->ne[2];
+     if (Q->ne[0] != FMX_D || V->ne[0] != FMX_D || K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16 ||
+             !mask || mask->ne[2] != 1 || dst->src[4] || dst->src[5] || ggml_flash_attn_ext_bias_is_indexed(dst) ||
+-            params[1] != 0.0f || params[2] != 0.0f || (Q->ne[2] / K->ne[2]) % 8 != 0 ||
++            params[1] != 0.0f || params[2] != 0.0f || gqa % 4 != 0 ||
+             K->ne[1] % FATTN_KQ_STRIDE != 0) {
+         return false;
+     }
+@@ -593,13 +623,23 @@ bool ggml_cuda_flash_attn_ext_maxwell(ggml_backend_cuda_context & ctx, ggml_tens
+         }
+     }
+ 
+-    if (Q->ne[1] < 8) {
+-        launch_fattn<FMX_D, 1, 8, half2, half2>
+-            (ctx, dst, flash_attn_maxwell_d256_dec, FMXV_NW, 0, FMXV_NW*FMXV_T, true, true, false, false, 32);
++    if (gqa % 8 == 0) {
++        if (Q->ne[1] < 8) {
++            launch_fattn<FMX_D, 1, 8, half2, half2>
++                (ctx, dst, flash_attn_maxwell_d256_dec<8>, FMXV_NW, 0, FMXV_NW*FMXV_T, true, true, false, false, 32);
++            return true;
++        }
++        launch_fattn<FMX_D, FMX_NC/8, 8, half2, half2>
++            (ctx, dst, flash_attn_maxwell_d256<8>, 8, 0, FMX_NKV, true, true, false, false, 32);
+         return true;
+     }
+ 
+-    launch_fattn<FMX_D, FMX_NC/8, 8, half2, half2>
+-        (ctx, dst, flash_attn_maxwell_d256, 8, 0, FMX_NKV, true, true, false, false, 32);
++    if (Q->ne[1] < 8) {
++        launch_fattn<FMX_D, 1, 4, half2, half2>
++            (ctx, dst, flash_attn_maxwell_d256_dec<4>, FMXV_NW, 0, FMXV_NW*FMXV_T, true, true, false, false, 32);
++        return true;
++    }
++    launch_fattn<FMX_D, FMX_NC/4, 4, half2, half2>
++        (ctx, dst, flash_attn_maxwell_d256<4>, 8, 0, FMX_NKV, true, true, false, false, 32);
+     return true;
+ }
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index e7fcf55ea..553a2aa94 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -667,11 +667,12 @@ static constexpr __host__ __device__ bool mmvq_two_rows_ncols1(ggml_type type) {
+     }
+ }
+ 
+-// Maxwell (no dp4a), batch 1: each warp owns MMVQ_WARP_ROWS rows and walks the whole K row itself.
+-// The block-wide split of K left half or more of the threads idle on the K = 512 and 2048 expert matrices.
++// Maxwell (no dp4a), batch 1..4: each warp owns MMVQ_WARP_ROWS rows and walks the whole K row itself.
++// The block-wide split of K left half or more of the threads idle on the K = 512 and 2048 expert matrices,
++// and small speculative verify batches (ncols_dst = 2..4) also fell back to the stock generic path.
+ #define MMVQ_WARP_ROWS 4
+ static constexpr __host__ __device__ bool mmvq_warp_rows(int table_id, int ncols_dst) {
+-    return table_id == MMVQ_PARAMETERS_GENERIC && ncols_dst == 1;
++    return table_id == MMVQ_PARAMETERS_GENERIC && ncols_dst <= 4;
+ }
+ 
+ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int ncols_dst, int table_id, bool small_k = false, int nwarps = 1) {
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 898626d75..7554a75f9 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -16025,20 +16025,23 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         }
+     }
+ 
+-    // Qwen4 full attention: head size 256, 2 K/V heads, GQA ratio 8, prompt batches
+-    for (int kv : { 512, 2048, }) {
+-        for (int nb : { 7, 8, 9, 33, 75, 700, }) {
+-            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++    // Qwen4 (GQA 8) and Qwen3.5 9B (GQA 4) full attention: head size 256, prompt batches
++    for (int gqa : { 4, 8, }) {
++        for (int kv : { 512, 2048, }) {
++            for (int nb : { 7, 8, 9, 17, 33, 75, 700, }) {
++                test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
++            }
+         }
+     }
+     // and decode (1 to 7 tokens)
+-    for (int gqa : { 8, 16, }) {
++    for (int gqa : { 4, 8, 12, 16, }) {
+         for (int kv : { 256, 768, 4096, }) {
+             for (int nb : { 1, 2, 7, }) {
+                 test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+             }
+         }
+     }
++    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {4, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 3, {8, 1}, 1024, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {8, 2}, 1024, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));

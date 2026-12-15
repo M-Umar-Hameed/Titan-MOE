@@ -135,3 +135,23 @@ First 7 tickets of `titan-oxcoder-9b-15` compared on the exact same 7 tickets (m
 | Subtotal (7 of 15) | 5 / 7, 190.9 m (27.3 avg), 9 r | 5 / 7, 278.3 m (39.8 avg), 8 r | 7 / 7, 63.5 m (9.1 avg), 8 r |
 
 Prompt-cache reuse in `F:\ai-models\llama-titan-oxcoder-9b.log` (387 requests > 50 prompt tokens): 8,217,302 prompt tokens, 671,382 evaluated, 91.8 percent served from the slot cache (357 slot selections by LCP similarity, 32 by LRU, 5 under 10 percent reuse); generation throughput 19.9 to 22.5 tok/s (median 21.2). On these 7 tickets, the patched build plus prompt-cache settings cut OxCoder-9B's time by 31 percent (39.8 to 27.3 min/ticket) with the same 5/7 pass count; Qwen4-35B remains 3.0 times faster (9.1 against 27.3 min/ticket) and 7/7 against 5/7. Remaining to run after Claude quota resets: 8 tickets of `titan-oxcoder-9b-15`, plus `titan-omnicoder-2-9b-15` and `titan-deepseek-9b-15` (old DeepSeek-9B baseline: `results-deepseek-v10-15` 5/15 in 779.3 m / 52.0 avg, 28 rounds).
+
+## Patch 0008: Maxwell GQA 4 Flash-Attention (D=256) and MMVQ verify batches (2026-12-16)
+
+Before finishing the 9B replays, we investigated why dense Qwen3.5 9B (`oxcoder-9b`) ran at 21-25 tok/s while Qwen4-35B-A3B reached 31-36 tok/s, and tested four levers:
+
+- **N-gram speculative decoding (`ngram-cache`, draft 8 and draft 3):** rejected. On `oxcoder-9b` (`bench/code-gen.mjs`), `ngram-cache` dropped geomean generation from 23.10 to 10.95 tok/s (draft 8) and 11.66 tok/s (draft 3, even with faster MMVQ verify) because thinking tokens have low n-gram acceptance (20-64 percent) and hybrid delta-net state rollback + multi-token verify cost more than the accepted tokens save.
+- **Quantized KV cache (`-ctk q8_0 -ctv q8_0`):** raised `code-gen.mjs` geomean from 23.10 to 23.98 tok/s, but bypasses the F16 Maxwell Flash-Attention kernel and shifts temperature-0 output hashes; kept F16 KV.
+- **Patch 0008 (`patches/0008-maxwell-9b-fa-gqa4-and-mmvq-verify.patch`):**
+  1. Templates `flash_attn_maxwell_d256` (prompt) and `flash_attn_maxwell_d256_dec` (decode) in `fattn-maxwell.cu` on `ncols2` (`8` and `4`), adding GQA 4 support (`head_dim=256`, covering Qwen3.5 9B: OxCoder-9B, OmniCoder-2-9B, DeepSeek-9B, Qwopus3.5-9B, Defiant-Fable-9B) while keeping the GQA 8 path for Qwen4-35B unchanged.
+  2. Extends `mmvq_warp_rows` in `mmvq.cu` from `ncols_dst == 1` to `ncols_dst <= 4` (still bit-identical to the stock summation order), covering small speculative verify batches (MTP depth 1-3).
+
+Verification:
+- `test-backend-ops test -o FLASH_ATTN_EXT -b CUDA0`: 4,588/4,588 passed (including new GQA 4 prompt and decode cases up to 32K KV).
+- `test-backend-ops test -o MUL_MAT -b CUDA0`: `q4_K` and `q6_K` `n=1..4` 100 percent passed, `q8_0` 127/127, `iq3_s` 56/56, `iq4_xs` 71/71.
+- Clean patch stack `0001..0008` applies cleanly to pin `88405c1af` from scratch.
+
+Measured speed and exactness:
+- **OxCoder-9B (dense 9B, no MTP):** `code-gen.mjs` geomean 23.10 -> 24.26 tok/s (+5.0 percent); matrix 32K run (`results/fa4-check/ox9b-p32768.json`): 16K prompt 190.3 -> 194.9 tok/s (+2.4 percent), gen after 16K 23.0 -> 23.34 tok/s, short gen 25.2 -> 25.40 tok/s, 33K gen 22.0 tok/s. Exactness against stock: `tie@0, match, match, match, match` (within near-tie rule).
+- **dsv4-qwen3.5-9b (dense 9B, MTP depth 2):** matrix 32K run (`results/fa4-check/dsv4-p32768.json`): short gen 27.3 -> 31.89 tok/s (+16.8 percent; stock 25.8), gen after 16K 25.3 -> 27.40 tok/s (+8.3 percent; stock 24.0), 16K prompt 181.7 -> 184.2 tok/s. Exactness against stock: `match, match, match, tie@7, match`.
+- **Qwen4-35B (MTP depth 2, non-regression):** `code-gen.mjs` geomean 36.19 tok/s against s16 36.23 tok/s (unchanged).
