@@ -81,3 +81,30 @@ Soak reference (no Docker): agent wall 225 to 229 s, gen geomean 35.2 average (3
 ## Cold start (2026-12-15)
 
 results/cold-start.ps1: stop llama-server, start planner/serve-qwen4-35b.cmd, time to /health 200 (gate + model load), three times. 45.2 s, 33.2 s, 37.3 s (free RAM 451, 448, 214 MiB after load, VRAM 11,325 MiB). These are warm-file-cache restarts (the 2 earlier starts today: 44 s and 34 s). A real cold start after a reboot reads 2 x GGUF from disk first; two real power-cut reboots on 2026-12-14 both resumed the 15-ticket replay cleanly (docs/phase2-notes.md), so the post-reboot path was exercised end to end. No reboot was done for this test.
+
+## Final 15-ticket replay on the real VibeOps lane (2026-12-15)
+
+results/replay15-final.ps1: tag titan-qwen4-final-15, lane local-qwen4-35b-a3b (model qwen4-35b-a3b, with the two prompt-prefix env settings), planner and reviewer claude-high / Sonnet, tickets G:/Github/replay/tickets-bakeoff15.json, serve command as in planner/serve-qwen4-35b.cmd. First launch 12:11; ticket 1 sat in planner retries (Sonnet plan failed the numbered-steps check 6 times, backoff up to 16 min, nothing to do with the worker), so the script was killed and rerun at 12:39 (immediate re-plan, then clean). Run 12:39 to 15:20 for the work, scoring to 15:55, no crash, no restart, no worker infra failure. Minutes exclude infraWaitMs; P/F is the hidden-test pass in score-b.json; r is the number of rounds.
+
+| Ticket | Qwen4-35B final | Qwen4-35B mtp2 (earlier) | OxCoder 9B | OmniCoder-2 9B |
+|---|---|---|---|---|
+| 02f0f60c | P 9.4 r1 | P 11.8 r1 | P 29.5 r1 | P 67.0 r3 |
+| 0c9a113c | P 4.7 r1 | F 4.7 r1 | F 8.3 r1 | P 28.0 r1 |
+| 21d7fcd1 | F 29.1 r2 | F 24.1 r1 | F 170.6 r3 | F 120.2 r1 |
+| 224cdfb6 | P 5.7 r1 | P 10.7 r2 | P 71.7 r1 | P 29.5 r1 |
+| 34c479e3 | P 14.7 r1 | P 12.2 r1 | P 33.0 r1 | P 34.9 r1 |
+| 38f68544 | P 10.8 r1 | P 11.4 r1 | P 117.6 r3 | F 120.1 r1 |
+| 3ff43fa2 | F 16.7 r1 | F 15.0 r1 | F 73.2 r2 | F 61.4 r2 |
+| 4812006b | P 12.0 r1 | P 15.4 r1 | F 106.5 r2 | F 98.8 r2 |
+| 4c9b031f | P 13.1 r2 | P 7.3 r1 | P 18.5 r1 | P 84.3 r2 |
+| 617d7b55 | F 8.0 r1 | F 10.0 r1 | F 40.4 r2 | F 120.1 r1 |
+| 8a3190e4 | P 3.7 r1 | P 4.4 r1 | P 10.7 r1 | P 9.3 r1 |
+| 976f10a7 | F 14.0 r2 | F 7.7 r1 | F 89.4 r2 | F 108.8 r3 |
+| aa62904a | F 8.0 r1 | F 7.3 r1 | F 89.2 r2 | F 126.2 r2 |
+| acb52a99 | F 14.3 r1 | F 21.0 r1 | F 45.1 r1 | F 29.7 r2 |
+| da04d298 | F 13.3 r2 | F 15.2 r2 | F 61.4 r2 | F 65.1 r2 |
+| Hidden-test passes | 8 / 15 | 7 / 15 | 6 / 15 | 6 / 15 |
+| Total minutes (average) | 177.8 (11.9) | 178.2 (11.9) | 965.3 (64.4) | 1103.7 (73.6) |
+| Total rounds | 19 | 17 | 25 | 25 |
+
+Against the best 9B (OxCoder): 8 against 6 passes, 5.4 times less time (11.9 against 64.4 minutes per ticket), 19 against 25 rounds. Against the earlier mtp2 run of the same model: one more pass (0c9a113c; the other 14 tickets match in outcome, differences in minutes and rounds are run-to-run variation). Prompt-cache reuse in the llama-server log for this run (603 requests): 7,566,728 prompt tokens, 703,821 evaluated, 90.7 percent served from the slot cache (576 slot selections by LCP similarity, 61 by LRU, 12 requests with under 10 percent reuse). Worker throughput held at 31 to 36 tok/s with draft acceptance 0.7 to 0.9.
