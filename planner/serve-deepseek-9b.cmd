@@ -1,3 +1,3 @@
 @echo off
-rem deepseek-9b on the patched build, same model-level arguments as the old bakeoff serve (deepseek-9b: --jinja -ngl 99 -ctk f16 -ctv f16) plus the common settings; no MTP head. Fit check by hand: docs/phase3-notes.md.
-"%~dp0..\src\llama.cpp\build\bin\llama-server.exe" -m F:\ai-models\deepseek-v4-pro-qwen3.5-9b-uncensored\DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.i1-Q4_K_M.gguf --alias deepseek-9b --jinja -c 65536 -fa on -ngl 99 -ctk f16 -ctv f16 --parallel 1 --host 127.0.0.1 --port 8080 --cache-ram 2048 -ub 2048 %*
+rem deepseek-9b on the patched build using the working-MTP GGUF (DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf, --spec-type draft-mtp depth 2, 31.9 tok/s short / 27.4 tok/s at 16K on patch 0008). Fit check: 8,836 MiB predicted / 8,639 MiB measured peak at 64K (docs/model-matrix.md).
+"%~dp0..\src\llama.cpp\build\bin\llama-server.exe" -m F:\ai-models\deepseek-v4-pro-qwen3.5-9b\DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf --alias deepseek-9b --jinja -c 65536 -fa on -ngl 99 -ctk f16 -ctv f16 --parallel 1 --host 127.0.0.1 --port 8080 --cache-ram 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-n-ubatch 512 %*
