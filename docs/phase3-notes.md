@@ -109,9 +109,9 @@ results/replay15-final.ps1: tag titan-qwen4-final-15, lane local-qwen4-35b-a3b (
 
 Against the best 9B (OxCoder): 8 against 6 passes, 5.4 times less time (11.9 against 64.4 minutes per ticket), 19 against 25 rounds. Against the earlier mtp2 run of the same model: one more pass (0c9a113c; the other 14 tickets match in outcome, differences in minutes and rounds are run-to-run variation). Prompt-cache reuse in the llama-server log for this run (603 requests): 7,566,728 prompt tokens, 703,821 evaluated, 90.7 percent served from the slot cache (576 slot selections by LCP similarity, 61 by LRU, 12 requests with under 10 percent reuse). Worker throughput held at 31 to 36 tok/s with draft acceptance 0.7 to 0.9.
 
-## Like-for-like 9B replays on the patched build (2026-12-15, partial: paused at Claude weekly quota)
+## Like-for-like 9B replays on the patched build (2026-12-15 to 2026-12-16)
 
-To compare Qwen4-35B against the 9B workers on the same patched build (`src/llama.cpp/build`), common serve flags (`-c 65536 -fa on --parallel 1 --cache-ram 2048 -ub 2048`), prompt-cache env settings (`CLAUDE_CODE_ATTRIBUTION_HEADER=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), and planner/reviewer (`claude-high` / Sonnet), serve scripts were added for the three 9B models:
+To compare Qwen4-35B against the 9B workers on the same patched build (`src/llama.cpp/build`), common serve flags (`-c 65536 -fa on --parallel 1 --cache-ram 2048 -ub 2048`), and prompt-cache env settings (`CLAUDE_CODE_ATTRIBUTION_HEADER=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), serve scripts were added for the three 9B models:
 
 - `planner/serve-oxcoder-9b.cmd` (`F:\ai-models\oxcoder-9b\OxCoder-9B.Q4_K_M.gguf`, no MTP head)
 - `planner/serve-omnicoder-2-9b.cmd` (`F:\ai-models\omnicoder-2-9b\OmniCoder-2-9B.i1-Q4_K_M.gguf`, no MTP head)
@@ -119,22 +119,32 @@ To compare Qwen4-35B against the 9B workers on the same patched build (`src/llam
 
 Hand VRAM fit check from the matrix formula (`docs/model-matrix.md`, `p65536` runs): all three are Qwen3.5 9B Q4_K_M without MTP: weights 4,812 MiB + KV 2,048 MiB + RS 50 MiB + compute 672 MiB + overhead = 7,967 MiB predicted (measured peaks 7,905 / 7,900 / 7,913 MiB), + 256 MiB margin = 8,223 MiB against about 11,358 MiB free VRAM (fits with over 3,100 MiB headroom).
 
-`results/replay15-9b-chain.ps1` ran `titan-oxcoder-9b-15` first. Ticket 1 (`8a3190e4`) hit 6 planner format retries and was restarted cleanly at 18:30. Tickets 1 through 7 finished cleanly; on ticket 8 (`617d7b55`, 16:41 UTC) `claude-high` (Account 1, `C:\Users\Admin\.claude`) hit its weekly quota (`resets Dec 17, 6am Asia/Karachi`; Account 2 is disabled with expired OAuth, and Anthropic API billing is disallowed by owner rule). The chain and `llama-server` were stopped cleanly so the GPU is free; all 7 completed tickets are saved and scored in `G:\Github\replay\results-titan-oxcoder-9b-15` and the chain resumes from ticket 8 once Claude resets.
+### OxCoder-9B (`titan-oxcoder-9b-15`, 15 of 15 complete)
 
-First 7 tickets of `titan-oxcoder-9b-15` compared on the exact same 7 tickets (minutes exclude `infraWaitMs`):
+Tickets 1-7 (`8a3190e4`, `34c479e3`, `0c9a113c`, `224cdfb6`, `02f0f60c`, `4c9b031f`, `4812006b`) ran with `claude-high` / Sonnet as planner and reviewer on patches 0001-0007 (ticket 1 hit 6 planner format retries and was restarted cleanly at 18:30). On ticket 8 (`617d7b55`), `claude-high` Account 1 hit its weekly quota; per owner direction, tickets 8-15 resumed with `agy:gemini-4-hydrogen-high` as planner and reviewer (tickets 8-10 on patches 0001-0007, tickets 11-15 on patches 0001-0008). Minutes exclude `infraWaitMs`:
 
 | Ticket | OxCoder 9B (patched, new) | OxCoder 9B (stock, Dec 7) | Qwen4-35B final (patched) |
 |---|---|---|---|
 | 02f0f60c | P 18.4 r1 | P 29.5 r1 | P 9.4 r1 |
 | 0c9a113c | F 8.0 r1 | F 8.3 r1 | P 4.7 r1 |
+| 21d7fcd1 | F 172.9 r2 | F 170.6 r3 | F 29.1 r2 |
 | 224cdfb6 | F 18.3 r1 | P 71.7 r1 | P 5.7 r1 |
 | 34c479e3 | P 32.4 r1 | P 33.0 r1 | P 14.7 r1 |
+| 38f68544 | P 24.7 r1 | P 117.6 r3 | P 10.8 r1 |
+| 3ff43fa2 | F 171.9 r3 | F 73.2 r2 | F 16.7 r1 |
 | 4812006b | P 47.0 r2 | F 106.5 r2 | P 12.0 r1 |
 | 4c9b031f | P 61.4 r2 | P 18.5 r1 | P 13.1 r2 |
+| 617d7b55 | F 66.4 r2 | F 40.4 r2 | F 8.0 r1 |
 | 8a3190e4 | P 5.3 r1 | P 10.7 r1 | P 3.7 r1 |
-| Subtotal (7 of 15) | 5 / 7, 190.9 m (27.3 avg), 9 r | 5 / 7, 278.3 m (39.8 avg), 8 r | 7 / 7, 63.5 m (9.1 avg), 8 r |
+| 976f10a7 | F 19.7 r1 | F 89.4 r2 | F 14.0 r2 |
+| aa62904a | F 48.4 r2 | F 89.2 r2 | F 8.0 r1 |
+| acb52a99 | F 79.4 r2 | F 45.1 r1 | F 14.3 r1 |
+| da04d298 | F 46.9 r2 | F 61.4 r2 | F 13.3 r2 |
+| Hidden-test passes | 6 / 15 | 6 / 15 | 8 / 15 |
+| Total minutes (average) | 821.1 (54.7) | 965.3 (64.4) | 177.8 (11.9) |
+| Total rounds | 24 | 25 | 19 |
 
-Prompt-cache reuse in `F:\ai-models\llama-titan-oxcoder-9b.log` (387 requests > 50 prompt tokens): 8,217,302 prompt tokens, 671,382 evaluated, 91.8 percent served from the slot cache (357 slot selections by LCP similarity, 32 by LRU, 5 under 10 percent reuse); generation throughput 19.9 to 22.5 tok/s (median 21.2). On these 7 tickets, the patched build plus prompt-cache settings cut OxCoder-9B's time by 31 percent (39.8 to 27.3 min/ticket) with the same 5/7 pass count; Qwen4-35B remains 3.0 times faster (9.1 against 27.3 min/ticket) and 7/7 against 5/7. Remaining to run after Claude quota resets: 8 tickets of `titan-oxcoder-9b-15`, plus `titan-omnicoder-2-9b-15` and `titan-deepseek-9b-15` (old DeepSeek-9B baseline: `results-deepseek-v10-15` 5/15 in 779.3 m / 52.0 avg, 28 rounds).
+Prompt-cache reuse in `F:\ai-models\llama-titan-oxcoder-9b.log` (1,824 requests > 50 prompt tokens): 43,498,258 prompt tokens, 2,881,436 evaluated, 93.4 percent served from the slot cache (1,749 slot selections by LCP similarity, 80 by LRU, 17 under 10 percent reuse); generation throughput 20.4 to 23.7 tok/s (median 22.2). On the patched build with prompt-cache settings, OxCoder-9B's total time dropped 15 percent (965.3 to 821.1 min; 64.4 to 54.7 min/ticket) with the same 6/15 pass count; Qwen4-35B remains 4.6 times faster (11.9 against 54.7 min/ticket) and 8/15 against 6/15. Next: `titan-omnicoder-2-9b-15` and `titan-deepseek-9b-15` (old DeepSeek-9B baseline: `results-deepseek-v10-15` 5/15 in 779.3 m / 52.0 avg, 28 rounds).
 
 ## Patch 0008: Maxwell GQA 4 Flash-Attention (D=256) and MMVQ verify batches (2026-12-16)
 
