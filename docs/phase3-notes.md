@@ -144,7 +144,36 @@ Tickets 1-7 (`8a3190e4`, `34c479e3`, `0c9a113c`, `224cdfb6`, `02f0f60c`, `4c9b03
 | Total minutes (average) | 821.1 (54.7) | 965.3 (64.4) | 177.8 (11.9) |
 | Total rounds | 24 | 25 | 19 |
 
-Prompt-cache reuse in `F:\ai-models\llama-titan-oxcoder-9b.log` (1,824 requests > 50 prompt tokens): 43,498,258 prompt tokens, 2,881,436 evaluated, 93.4 percent served from the slot cache (1,749 slot selections by LCP similarity, 80 by LRU, 17 under 10 percent reuse); generation throughput 20.4 to 23.7 tok/s (median 22.2). On the patched build with prompt-cache settings, OxCoder-9B's total time dropped 15 percent (965.3 to 821.1 min; 64.4 to 54.7 min/ticket) with the same 6/15 pass count; Qwen4-35B remains 4.6 times faster (11.9 against 54.7 min/ticket) and 8/15 against 6/15. Next: `titan-omnicoder-2-9b-15` and `titan-deepseek-9b-15` (old DeepSeek-9B baseline: `results-deepseek-v10-15` 5/15 in 779.3 m / 52.0 avg, 28 rounds).
+Prompt-cache reuse in `F:\ai-models\llama-titan-oxcoder-9b.log` (1,824 requests > 50 prompt tokens): 43,498,258 prompt tokens, 2,881,436 evaluated, 93.4 percent served from the slot cache (1,749 slot selections by LCP similarity, 80 by LRU, 17 under 10 percent reuse); generation throughput 20.4 to 23.7 tok/s (median 22.2). On the patched build with prompt-cache settings, OxCoder-9B's total time dropped 15 percent (965.3 to 821.1 min; 64.4 to 54.7 min/ticket) with the same 6/15 pass count; Qwen4-35B remains 4.6 times faster (11.9 against 54.7 min/ticket) and 8/15 against 6/15.
+
+### OmniCoder-2-9B (`titan-omnicoder-2-9b-15`, 15 of 15 complete)
+
+Ran on patches 0001-0008 (with the VibeOps local-LLM tool-call rescue guardrails active on tickets 7-15). Tickets `34c479e3` through `21d7fcd1` (13 tickets) used `agy:gemini-4-hydrogen-high` as planner and reviewer; `da04d298` and `8a3190e4` (where `gemini-4-hydrogen-high` failed the multi-file numbered-steps check) used `claude-high` / Sonnet after its weekly quota reset. Minutes exclude `infraWaitMs`:
+
+| Ticket | OmniCoder-2 9B (patched, new) | OmniCoder-2 9B (stock, Dec 7) | Qwen4-35B final (patched) |
+|---|---|---|---|
+| 02f0f60c | P 77.4 r2 | P 67.0 r3 | P 9.4 r1 |
+| 0c9a113c | P 10.3 r1 | P 28.0 r1 | P 4.7 r1 |
+| 21d7fcd1 | F 120.1 r1 | F 120.2 r1 | F 29.1 r2 |
+| 224cdfb6 | P 26.4 r2 | P 29.5 r1 | P 5.7 r1 |
+| 34c479e3 | P 63.4 r2 | P 34.9 r1 | P 14.7 r1 |
+| 38f68544 | P 21.4 r1 | F 120.1 r1 | P 10.8 r1 |
+| 3ff43fa2 | F 60.6 r2 | F 61.4 r2 | F 16.7 r1 |
+| 4812006b | F 129.1 r2 | F 98.8 r2 | P 12.0 r1 |
+| 4c9b031f | P 17.7 r2 | P 84.3 r2 | P 13.1 r2 |
+| 617d7b55 | F 91.1 r2 | F 120.1 r1 | F 8.0 r1 |
+| 8a3190e4 | P 7.3 r1 | P 9.3 r1 | P 3.7 r1 |
+| 976f10a7 | F 65.7 r2 | F 108.8 r3 | F 14.0 r2 |
+| aa62904a | F 36.4 r1 | F 126.2 r2 | F 8.0 r1 |
+| acb52a99 | P 71.4 r2 | F 29.7 r2 | F 14.3 r1 |
+| da04d298 | F 26.0 r1 | F 65.1 r2 | F 13.3 r2 |
+| Hidden-test passes | 8 / 15 | 6 / 15 | 8 / 15 |
+| Total minutes (average) | 824.4 (55.0) | 1103.7 (73.6) | 177.8 (11.9) |
+| Total rounds | 24 | 25 | 19 |
+
+Prompt-cache reuse in `F:\ai-models\llama-titan-omnicoder-2-9b.log` (2,138 requests > 50 prompt tokens): 45,884,292 prompt tokens, 4,358,381 evaluated, 90.5 percent served from the slot cache (1,927 LCP, 218 LRU, 67 under 10 percent reuse); generation throughput 21.7 to 24.0 tok/s (median 22.9). Patched build + cache settings cut OmniCoder-2-9B's time by 25 percent (1,103.7 to 824.4 min; 73.6 to 55.0 min/ticket) and raised hidden-test passes from 6/15 to 8/15 (matching Qwen4-35B's pass count, though Qwen4-35B remains 4.6 times faster at 11.9 min/ticket).
+
+External draft-model check (2026-12-16): tested `Qwen3.5-0.8B-Q4_K_M.gguf` (`F:\ai-models\qwen3.5-0.8b-draft`, matching `qwen35` arch and 248,320 vocab) with `--spec-type draft-simple --spec-draft-n-max 3` on OmniCoder-2-9B. Acceptance was 62.2 percent (mean 2.86 tokens/step), but 4-token verify on Maxwell + DeltaNet state checkpoints took 152 ms/step against 40.7 ms/token plain decode, dropping net speed from 24.4 to 19.3 tok/s. Rejected; plain Patch 0008 decode stays the fastest setting for non-MTP dense 9B. Next: `titan-deepseek-9b-15` using the working-MTP GGUF (`DeepSeek-V4-Pro-Qwen3.5-9B-MTP-Q4_K_M.gguf`, old baseline `results-deepseek-v10-15` 5/15 in 779.3 m / 52.0 avg, 28 rounds).
 
 ## Patch 0008: Maxwell GQA 4 Flash-Attention (D=256) and MMVQ verify batches (2026-12-16)
 
