@@ -213,3 +213,34 @@ Ran on patches 0001-0008 with the working-MTP GGUF (`planner/serve-deepseek-9b.c
 Pass means the hidden tests pass, independent of the forge verdict: `02f0f60c` and `4c9b031f` were rejected by the reviewer (a duplicate test; `sk-abcde...` test strings flagged by the secret gate) but their hidden tests pass. `8a3190e4` also had 31.5 min of infrastructure wait (6 retries), excluded. The stock baseline is missing result files for 4 of its 15 tickets (`21d7fcd1`, `38f68544`, `acb52a99`, `da04d298`); its report gives 5 / 15 at 52.0 min per ticket.
 
 Server log `F:\ai-models\llama-titan-deepseek-9b.log` (both launches, 799 requests): generation median 29.5 tok/s (p10 25.9, p90 32.2), MTP draft acceptance 83.8 percent (146,844 of 175,194 drafted tokens). DeepSeek-9B generates faster than the non-MTP 9Bs (about 22-23 tok/s) but still slower than Qwen4-35B (31-36 tok/s), and per ticket it is 5.0 times slower than Qwen4-35B on the same 6 tickets (42.8 against 8.6 min), mostly from longer work steps, 30-minute step timeouts and extra review rounds.
+
+## Opus planner on the 7 failed tickets (titan-qwen4-opusplan-7, 2026-12-17)
+
+Question: do the 7 tickets Qwen4-35B failed in titan-qwen4-final-15 fail because the plan loses detail? Same worker lane and reviewer (claude-high Sonnet); the planner changed from Sonnet to Opus (agent `claude`, subscription). Expert cache 5568 MiB instead of 5632, because desktop programs held about 1.1 GB of VRAM and the start-up gate refused 5632. Script results\replay-opusplan7.ps1, log results\replay-opusplan7.log.
+
+| Ticket | Sonnet plan (final-15) | Opus plan |
+|---|---|---|
+| 617d7b55 | fail, 1 round, 8.0 min | fail (tsc 0), 1 round, 17.0 min |
+| aa62904a | fail, 1 round, 8.0 min | pass, 1 round, 5.7 min |
+| 976f10a7 | fail, 2 rounds, 14.0 min | fail (tsc 2), 1 round, 10.0 min |
+| 3ff43fa2 | fail, 1 round, 16.7 min | fail (tsc 2), 1 round, 15.7 min |
+| acb52a99 | fail, 1 round, 14.3 min | fail (tsc 0), 1 round, 7.0 min |
+| 21d7fcd1 | fail, 2 rounds, 29.1 min | fail (tsc 2), 1 round, 12.3 min |
+| da04d298 | fail, 2 rounds, 13.3 min | fail (tsc 0), 1 round, 17.5 min |
+| Total | 0 / 7, 103.4 min | 1 / 7, 85.2 min |
+
+All 7 Opus-planned tickets passed review in round 1, but only one passes the hidden tests. The stronger planner removes review rounds and saves about 18 percent of the time; it does not fix the quality gap. The remaining failures are the worker's code against hidden tests that the reviewer does not see.
+
+## Profile of the serve config (2026-12-17)
+
+Serve flags of planner\serve-qwen4-35b.cmd with cache 5568 (MTP 2, `-ub 2048`, pinned experts).
+
+Decode (results\profile\nsys-graph.sh with `--cuda-graph-trace=graph`, an-graph.py, gaps-graph.py; last 12 s of a 400-token generation at 32.8 tok/s, 2.1 tokens per verify cycle, about 64 ms per cycle). Node-level tracing keeps only the first ~87K kernel records, which covers only the cold-cache start (cur-mtp2.sqlite, decode_kern2.py), so the kernel split below is from that window and is approximate.
+
+- GPU busy 78 percent, idle 22 percent (2.68 s of 12 s, 6.7 ms per token). 1.5 s of the idle sits between small copies (17.6K host-to-device and 5.6K device-to-host copies), the rest in 0.5 to 2 ms gaps once per pass (host-side work between graphs). 5,362 graph launches, about 28 per cycle.
+- Steady-state expert cache traffic is small: cache_fill 0.16 s and 2.0 GiB of uploads in the 12 s window.
+- Per cycle, approximate: expert mat-vecs 13.7 ms, trunk Q8_0 mat-vecs 11.5 ms, output head (Q6_K, 248K words) 7.6 ms, gated delta net 1.6 ms, the rest small kernels. The head runs once at batch 3 (4.17 ms) and twice at batch 1 for the drafts (1.65 ms each): the batch-3 head costs 2.5 times a batch-1 head although it reads the same weights.
+
+Prompt (results\prompt\prof.sh, an.py; warm +700 turn on a 32K base, 143.7 tok/s, 4.84 s): flash attention over 32K 1.11 s (23 percent), expert MMQ 1.17 s (24 percent), expert uploads 10.4 GiB in 1.03 s (21 percent, PCIe limit, almost no overlap with compute), trunk dequantize + cuBLAS about 0.67 s (14 percent), idle about 0.4 s.
+
+Where more speed could come from, largest first: the decode idle (up to 22 percent; the host round trips around the small copies and between graphs), the batch-3 output head (about 1.2 ms per token, 4 percent), and for prompt reading, overlap of expert uploads with compute (up to 1 s per warm turn; an earlier attempt failed because the GPU ran the copies in submission order). The mat-vec kernels already run near the bandwidth this card reaches, so a new engine would hit the same floor.
