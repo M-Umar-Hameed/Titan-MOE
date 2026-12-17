@@ -194,3 +194,22 @@ Measured speed and exactness:
 - **OxCoder-9B (dense 9B, no MTP):** `code-gen.mjs` geomean 23.10 -> 24.26 tok/s (+5.0 percent); matrix 32K run (`results/fa4-check/ox9b-p32768.json`): 16K prompt 190.3 -> 194.9 tok/s (+2.4 percent), gen after 16K 23.0 -> 23.34 tok/s, short gen 25.2 -> 25.40 tok/s, 33K gen 22.0 tok/s. Exactness against stock: `tie@0, match, match, match, match` (within near-tie rule).
 - **dsv4-qwen3.5-9b (dense 9B, MTP depth 2):** matrix 32K run (`results/fa4-check/dsv4-p32768.json`): short gen 27.3 -> 31.89 tok/s (+16.8 percent; stock 25.8), gen after 16K 25.3 -> 27.40 tok/s (+8.3 percent; stock 24.0), 16K prompt 181.7 -> 184.2 tok/s. Exactness against stock: `match, match, match, tie@7, match`.
 - **Qwen4-35B (MTP depth 2, non-regression):** `code-gen.mjs` geomean 36.19 tok/s against s16 36.23 tok/s (unchanged).
+
+### DeepSeek-9B (`titan-deepseek-9b-15`, stopped after 6 of 15 by owner decision, 2026-12-17)
+
+Ran on patches 0001-0008 with the working-MTP GGUF (`planner/serve-deepseek-9b.cmd`, MTP depth 2) and `claude-high` / Sonnet as planner and reviewer. The owner stopped the run during ticket 7 (`4812006b`, about 2 h 20 min in, round 2) because the 9B per-ticket times made the rest of the run poor value. The 6 completed tickets were scored afterwards (`8a3190e4` needed a stale `initializing` worktree lock cleared in `G:/Github/replay/base-clone` first). Minutes exclude `infraWaitMs`:
+
+| Ticket | DeepSeek 9B (patched, new) | DeepSeek 9B (stock, `deepseek-v10-15`) | OxCoder 9B (patched) | OmniCoder-2 9B (patched) | Qwen4-35B final |
+|---|---|---|---|---|---|
+| 02f0f60c | P 29.7 r2 | P 99.4 r2 | P 18.4 r1 | P 77.4 r2 | P 9.4 r1 |
+| 0c9a113c | P 6.7 r1 | F 62.4 r2 | F 8.0 r1 | P 10.3 r1 | P 4.7 r1 |
+| 224cdfb6 | P 10.0 r1 | P 13.3 r1 | F 18.3 r1 | P 26.4 r2 | P 5.7 r1 |
+| 34c479e3 | F 122.4 r2 | P 107.1 r2 | P 32.4 r1 | P 63.4 r2 | P 14.7 r1 |
+| 4c9b031f | P 77.7 r3 | F 57.4 r2 | P 61.4 r2 | P 17.7 r2 | P 13.1 r2 |
+| 8a3190e4 | P 10.0 r1 | P 5.3 r1 | P 5.3 r1 | P 7.3 r1 | P 3.7 r1 |
+| Hidden-test passes (6 tickets) | 5 / 6 | 4 / 6 | 4 / 6 | 6 / 6 | 6 / 6 |
+| Minutes (average) | 256.6 (42.8) | 344.9 (57.5) | 143.8 (24.0) | 202.5 (33.8) | 51.3 (8.6) |
+
+Pass means the hidden tests pass, independent of the forge verdict: `02f0f60c` and `4c9b031f` were rejected by the reviewer (a duplicate test; `sk-abcde...` test strings flagged by the secret gate) but their hidden tests pass. `8a3190e4` also had 31.5 min of infrastructure wait (6 retries), excluded. The stock baseline is missing result files for 4 of its 15 tickets (`21d7fcd1`, `38f68544`, `acb52a99`, `da04d298`); its report gives 5 / 15 at 52.0 min per ticket.
+
+Server log `F:\ai-models\llama-titan-deepseek-9b.log` (both launches, 799 requests): generation median 29.5 tok/s (p10 25.9, p90 32.2), MTP draft acceptance 83.8 percent (146,844 of 175,194 drafted tokens). DeepSeek-9B generates faster than the non-MTP 9Bs (about 22-23 tok/s) but still slower than Qwen4-35B (31-36 tok/s), and per ticket it is 5.0 times slower than Qwen4-35B on the same 6 tickets (42.8 against 8.6 min), mostly from longer work steps, 30-minute step timeouts and extra review rounds.
