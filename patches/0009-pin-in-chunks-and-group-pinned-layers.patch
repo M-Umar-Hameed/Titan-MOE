@@ -1,0 +1,45 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 93184e401..705d61111 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -957,6 +957,7 @@ struct llama_moe_cache::impl {
+         size_t n_scalar = 0; // per-tensor scales of all layers
+         size_t host_bytes = 0;
+         int32_t n_slots = 0;
++        bool pinned = false; // all experts in the host buffer type of the device (see supports_in_graph)
+         moe_cache_lru lru;
+ 
+         // the state of the cache on the device, for the lookups within the graph (see build_lookup and ggml_internal_cache_assign)
+@@ -1093,11 +1094,17 @@ struct llama_moe_cache::impl {
+                 continue;
+             }
+             const int32_t id = (int32_t) (it_dev - devices.begin());
+-            auto it = std::find_if(groups.begin(), groups.end(), [&](const group & g) { return g.id == id && llama_moe_cache_same_layout(g.ref, experts) && g.scale_rows == scale_rows; });
++            // pinned layers apart from the others: a pinned allocation that failed and fell back to pageable memory
++            // would otherwise keep the whole group from the lookup within the graph
++            ggml_backend_buffer_type_t buft_pinned = ggml_backend_dev_host_buffer_type(model.dev_layer(il));
++            const bool pinned = buft_pinned != nullptr && std::all_of(experts.begin(), experts.end(),
++                [&](const ggml_tensor * w) { return ggml_backend_buffer_get_type(w->buffer) == buft_pinned; });
++            auto it = std::find_if(groups.begin(), groups.end(), [&](const group & g) { return g.id == id && llama_moe_cache_same_layout(g.ref, experts) && g.scale_rows == scale_rows && g.pinned == pinned; });
+             if (it == groups.end()) {
+                 groups.emplace_back();
+                 it = groups.end() - 1;
+                 it->id  = id;
++                it->pinned = pinned;
+                 it->ref = experts;
+                 it->scale_rows = scale_rows;
+             }
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index eeb6d076f..26fb3a9e2 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1816,7 +1816,8 @@ static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggm
+ static size_t ggml_backend_cuda_host_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
+     GGML_UNUSED(buft);
+     // very large pinned allocations can fail (e.g. on Windows) and fall back to pageable memory, smaller ones succeed
+-    return 4ull*1024*1024*1024;
++    // 512 MiB: on Windows the pinned total is capped near half the RAM, and a failed allocation falls back whole
++    return 512ull*1024*1024;
+ }
+ 
+ ggml_backend_buffer_type_t ggml_backend_cuda_host_buffer_type() {

@@ -244,3 +244,55 @@ Decode (results\profile\nsys-graph.sh with `--cuda-graph-trace=graph`, an-graph.
 Prompt (results\prompt\prof.sh, an.py; warm +700 turn on a 32K base, 143.7 tok/s, 4.84 s): flash attention over 32K 1.11 s (23 percent), expert MMQ 1.17 s (24 percent), expert uploads 10.4 GiB in 1.03 s (21 percent, PCIe limit, almost no overlap with compute), trunk dequantize + cuBLAS about 0.67 s (14 percent), idle about 0.4 s.
 
 Where more speed could come from, largest first: the decode idle (up to 22 percent; the host round trips around the small copies and between graphs), the batch-3 output head (about 1.2 ms per token, 4 percent), and for prompt reading, overlap of expert uploads with compute (up to 1 s per warm turn; an earlier attempt failed because the GPU ran the copies in submission order). The mat-vec kernels already run near the bandwidth this card reaches, so a new engine would hit the same floor.
+
+## Idle-time and output-layer patches (2026-12-18)
+
+Two source patches and new serve flags, all in planner\serve-qwen4-35b.cmd and standalone\serve.cmd.
+
+- patches\0009-pin-in-chunks-and-group-pinned-layers.patch. The profile's 22 percent decode idle came from a failed pinned allocation: CUDA_Host allocated in 4 GiB chunks, and on Windows the pinned total is capped near half the RAM (measured 15,360 MiB in 512 MiB chunks, 12,288 MiB in 4 GiB chunks). The last 3,760 MiB chunk (layers 32-40) fell back to pageable memory, which disabled the in-graph cache lookup for the 16-layer group and the MTP layer, so every token paid a GPU-CPU-GPU round trip per layer (18 graph splits instead of 2). The patch pins in 512 MiB chunks and makes pinned-ness part of the MoE cache group key, so pinned layers keep the in-graph lookup even when some layers are not pinned.
+- The MTP layer's experts (432 MiB) still did not fit in pinned memory, so they now live in VRAM (`-ot "blk\.40\.ffn_..._exps=CUDA0,..."`), and the MoE cache drops from 5568 to 5136 MiB. gate.mjs NON_CACHE goes from 5450 to 5960 (measured peak 11,975 MiB with 886 MiB idle).
+- patches\0010-mtp-draft-vocab.patch. With `LLAMA_MTP_DRAFT_VOCAB=131072` the MTP draft head scores only the first 131,072 words; the rest are padded far below. The verify pass still uses the full 248K head. 16 code runs each: 35.85 against 35.02 tok/s (+2.4 percent), the same acceptance, identical output hashes. 32,768 and 65,536 lowered acceptance. The draft cannot propose special tokens at the end of the vocabulary (tool and think tags); that costs a few draft misses.
+- `-bs` (backend sampling on the GPU): code 37.8 against 35.85 tok/s, story +8 percent, identical output at temperature 0. Worker-like sampling, tools, forced tool choice, thinking and penalties ran without errors.
+- Rejected: `-Xptxas -dlcm=ca` (32.2 against 34.3 tok/s, kernels no faster) and moving blk.39 to the GPU (same numbers, pushed the compute buffer to pageable memory). The batch-3 output head stays slow because Maxwell has no dp4a; batch-3 mat-vec is compute-bound in software, so fixing it needs a kernel rewrite, not a memory change.
+- After 0009 plus MTP experts in VRAM, decode idle is 13 percent (was 22).
+
+Sweeps (results\sweep\sweep9.mjs; worst model time at R=4.6 / R=9.3, code-gen tok/s, cold 32K prompt / gen tok/s; exactness unchanged in all three: tie@45 / tie@28 / tie@4 / match / tie@41):
+
+| Config | r46 / r93 | code-gen | cold32 prompt / gen |
+|---|---|---|---|
+| s16, old (2026-12-15) | 0.0608 / 0.0916 | 36.23 | 227 / 31.6 |
+| s17, 0009 with old flags, cache 5568 | 0.0612 / 0.0933 | 35.74 | 213 / 31.4 |
+| s18, new config | 0.0593 / 0.0904 | 39.06 | 222 / 35.4 |
+
+s18 warm +700 gen 34.6 tok/s, warm +3600 gen 36.1 tok/s. The prompt dip is run-to-run noise.
+
+Reviewer (Opus subagent) on 0009 and 0010: no Critical or Important findings. Minor: greedy pinning can push later pinned buffers to pageable memory; the trimmed head skips LoRA, scales and Hadamard, all empty for this model.
+
+### 15-ticket replay with the new config
+
+titan-qwen4-speed-15 against titan-qwen4-final-15 (same tickets, Sonnet plan and review, Qwen4-35B worker). Minutes are the sum of plan, work, review and checks per ticket.
+
+| Ticket | final-15 (old config) | speed-15 (new config) |
+|---|---|---|
+| 02f0f60c | pass, 1 round, 8.7 min | pass, 1 round, 7.9 min |
+| 0c9a113c | pass, 1 round, 3.9 min | fail (tsc 2), 1 round, 3.8 min |
+| 21d7fcd1 | fail (tsc 1), 2 rounds, 27.6 min | fail (tsc 1), 1 round, 11.0 min |
+| 224cdfb6 | pass, 1 round, 5.0 min | pass, 1 round, 5.0 min |
+| 34c479e3 | pass, 1 round, 13.6 min | pass, 1 round, 13.2 min |
+| 38f68544 | pass, 1 round, 10.2 min | pass, 1 round, 7.6 min |
+| 3ff43fa2 | fail (tsc 5), 1 round, 16.0 min | fail (tsc 1), 1 round, 17.0 min |
+| 4812006b | pass, 1 round, 11.3 min | pass, 1 round, 13.4 min |
+| 4c9b031f | pass, 2 rounds, 11.7 min | pass, 2 rounds, 9.6 min |
+| 617d7b55 | fail (tsc 0), 1 round, 7.4 min | fail (tsc 0), 1 round, 8.8 min |
+| 8a3190e4 | pass, 1 round, 2.9 min | pass, 1 round, 3.8 min |
+| 976f10a7 | fail (tsc 5), 2 rounds, 12.8 min | fail (tsc 5), 1 round, 9.8 min |
+| aa62904a | fail (tsc 1), 1 round, 7.1 min | fail (tsc 1), 1 round, 5.8 min |
+| acb52a99 | fail (tsc 0), 1 round, 13.8 min | fail (tsc 0), 1 round, 9.0 min |
+| da04d298 | fail (tsc 0), 2 rounds, 12.0 min | fail (tsc 0), 1 round, 9.7 min |
+| Total | 8 / 15, 164.0 min (work 142.9) | 7 / 15, 135.4 min (work 112.7) |
+
+The new config cuts total time by 17 percent and worker time by 21 percent, mostly because three tickets no longer needed a second round. Passes are 7 against 8: 0c9a113c passed its tests both times but now has 2 type errors, which is worker variance on a single sample, not a config effect (output at temperature 0 is identical between configs). 4c9b031f is again rejected by the secret gate for fake `sk-abcde...` test keys, but its hidden tests pass.
+
+The run started with a 5-hour stall: the Sonnet planner failed 19 times on the first ticket (8a3190e4) between 19:56Z and 00:40Z, then succeeded. The local server was idle the whole time. The harness log records only "failed plan" with no cause, so the reason (likely a Claude-side limit or outage) is unknown. The stall is excluded from the minutes above.
+
+The comma-form `-ot` in the serve cmds was checked after the run: the server starts, answers, and the verbose log shows the blk.40 experts overridden to CUDA0.

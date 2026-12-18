@@ -10,8 +10,8 @@ const [name, cc, total, used] = execFileSync("nvidia-smi", ["-i", "0", "--query-
 if (!/^5\.[23]$/.test(cc)) fail(`${name} has compute capability ${cc}; this build is for 5.2 (Maxwell). Build for your card first (DESIGN 2h).`);
 
 // 2. VRAM: past the card's free memory Windows pages device memory to the host and generation drops to about 20 tok/s (2e: 6144 MiB)
-// ponytail: fixed footprint (peak minus cache, 2026-12-14) measured for the serve command (-c 65536, -ub 2048, MTP 2, draft ubatch 512); re-measure if those change
-const NON_CACHE = 5450, MARGIN = 128;
+// ponytail: fixed footprint (peak minus cache, 2026-12-18) measured for the serve command (-c 65536, -ub 2048, MTP 2, draft ubatch 512, MTP experts in VRAM, -bs); re-measure if those change
+const NON_CACHE = 5960, MARGIN = 128;
 const args = process.argv.slice(2), at = args.lastIndexOf("--moe-cache-mib");
 const cache = at >= 0 ? Number(args[at + 1]) : 0;
 const free = Number(total) - Number(used);
