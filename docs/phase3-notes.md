@@ -296,3 +296,24 @@ The new config cuts total time by 17 percent and worker time by 21 percent, most
 The run started with a 5-hour stall: the Sonnet planner failed 19 times on the first ticket (8a3190e4) between 19:56Z and 00:40Z, then succeeded. The local server was idle the whole time. The harness log records only "failed plan" with no cause, so the reason (likely a Claude-side limit or outage) is unknown. The stall is excluded from the minutes above.
 
 The comma-form `-ot` in the serve cmds was checked after the run: the server starts, answers, and the verbose log shows the blk.40 experts overridden to CUDA0.
+
+## Low-bit kernel for dense models (2026-12-25)
+
+Question of the owner: more tokens per second from Muse Glimmer 1.5 (30B, dense), and a look at Dory 2.0 4B and Loyal 6GB.
+
+On Maxwell the stock mul_mat_vec for 1 to 4 bit formats is limited by integer arithmetic: a 2 bit file runs no faster than a 4 bit one. Patch 0011 adds `mmvq-q2m.cu`: one warp works on 512 columns, the inputs lie in registers, codes and scales are stored apart in strips of 512 columns, and a code becomes a float with one three-input logic operation (1 + code * 2^(p-23)). The IQ formats read their grids from one table in shared memory, IQ3 signs are done by shift and subtract. 16 sums per batch for one token, up to 4 tokens at once; more columns are unpacked and multiplied with cuBLAS. The tensor is rearranged when it is loaded and put back when it is read.
+
+One token through a 19968 x 6656 matrix, best of several runs, in microseconds (stock in brackets): Q2_0 189, Q2_K 235 (391), Q3_K 300 (539), IQ2_S 229 to 247 (636), IQ3_XXS 272 to 290 (688), IQ3_S 324 (733), IQ4_XS 322. Under constant load everything is about 40 percent slower, because the 175 W limit takes the clock down to about 940 MHz.
+
+| Model | File | Before | Now | Card at 32K |
+|---|---|---|---|---|
+| Muse Glimmer 1.5 30B | UD-IQ2_XXS | 6.8 t/s | 12.5 to 12.7 t/s | |
+| Muse Glimmer 1.5 30B | ISTA GSQ-RCO IQ3_XXS | | 9 to 11 t/s | 9.9 GB weights |
+| Loyal 6GB (27B, ternary) | TQ1_0 | 7.3 t/s (Bonsai, same kind) | 18.5 to 20 t/s | 10 to 11 GB |
+| Dory 2.0 4B | Q8_0, 4 loops / 2 loops | | 12 to 14 / 19 to 21 t/s | 6.4 / 5.5 GB |
+
+Coding test with tools (token bucket, four bugs): all of them passed. Dory 253 s with 4 loops and 268 s with 2, Loyal 332 s, Muse ISTA 446 s, Qwen4-35B earlier 47 s.
+
+Checks: `test-backend-ops` with `GGML_CUDA_Q2M=all`, 16 of 16 comparisons for each of the 12 formats. `GGML_CUDA_Q2M=0` switches the kernel off. Dory runs only in its own build (`F:\ai-models\llama.cpp-dory`, llama.cpp PR 32766), the other models in `build\bin`.
+
+Next for Muse: a draft model (DFlash) together with the smaller ISTA file IQ2_S; the kernel already takes 4 tokens at once.
