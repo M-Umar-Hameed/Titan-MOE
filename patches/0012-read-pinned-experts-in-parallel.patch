@@ -1,0 +1,131 @@
+Read pinned experts from the file with four readers instead of faulting the mapping in page by page, and do not prefetch the file a second time.
+Qwen4-35B Q3_K_XL (31 GB, NVMe): ready after 13 to 14 s instead of 44 to 53 s; five exactness prompts and their probabilities are identical.
+
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 3f777c9..1f6b5bf 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -582,6 +582,7 @@ llama_model_loader::llama_model_loader(
+         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
+ 
+         files.emplace_back(new llama_file(fname.c_str(), "rb", use_direct_io));
++        file_names.push_back(fname);
+         contexts.emplace_back(ctx);
+ 
+         // Save tensors data offset of the main file.
+@@ -712,6 +713,7 @@ llama_model_loader::llama_model_loader(
+             }
+ 
+             files.emplace_back(new llama_file(fname_split, "rb", use_direct_io));
++            file_names.push_back(fname_split);
+             contexts.emplace_back(std::move(ctx_ptr));
+             if (idx < n_backbone) {
+                 n_backbone_files = files.size();
+@@ -1609,7 +1611,13 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
+                 }
+             }
+ 
+-            const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
++            // experts pinned by the user are read into a buffer of their own, so prefetching the file would read it twice
++            bool pinned = false;
++            for (const auto * o = tensor_buft_overrides; o && o->pattern; ++o) {
++                pinned = pinned || (o->buft != ggml_backend_cpu_buffer_type() && ggml_backend_buft_is_host(o->buft));
++            }
++
++            const size_t prefetch_size = prefetch && use_mmap && !pinned ? -1 : 0;
+ 
+             std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch_size, is_numa,
+                     lazy.for_file(idx));
+@@ -1863,6 +1871,44 @@ bool llama_model_loader::load_all_data(
+         });
+     }
+ 
++    // tensors with a host buffer of their own: several readers reach the full speed of an NVMe drive, one reader about half of it
++    std::set<const ggml_tensor *> loaded;
++    if (!check_tensors && file_names.size() == files.size()) {
++        struct slice { uint16_t file; size_t offs; uint8_t * dst; size_t size; };
++        constexpr size_t slice_size = 32 * 1024 * 1024;
++        std::vector<slice> slices;
++        for (ggml_tensor * cur : tensors) {
++            const auto * weight = get_weight(ggml_get_name(cur));
++            if (weight == nullptr || lazy.has(cur) || cur->buffer == nullptr || cur->data == nullptr || !ggml_backend_buffer_is_host(cur->buffer)) {
++                continue;
++            }
++            const size_t n_size = ggml_nbytes(cur);
++            for (size_t at = 0; at < n_size; at += slice_size) {
++                slices.push_back({ weight->idx, weight->offs + at, (uint8_t *) cur->data + at, std::min(slice_size, n_size - at) });
++            }
++            loaded.insert(cur);
++        }
++        std::atomic<size_t> next { 0 };
++        std::vector<std::future<void>> readers;
++        for (size_t i = 0; i < std::min<size_t>(4, slices.size()); ++i) {
++            readers.emplace_back(std::async(std::launch::async, [&] {
++                std::map<uint16_t, std::unique_ptr<llama_file>> own;
++                for (size_t n = next++; n < slices.size(); n = next++) {
++                    const slice & s = slices[n];
++                    auto & file = own[s.file];
++                    if (!file) {
++                        file = std::make_unique<llama_file>(file_names[s.file].c_str(), "rb", false);
++                    }
++                    file->seek(s.offs, SEEK_SET);
++                    file->read_raw(s.dst, s.size);
++                }
++            }));
++        }
++        for (auto & r : readers) {
++            r.get();
++        }
++    }
++
+     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
+     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
+     ggml_backend_buffer_ptr read_buf;
+@@ -1881,14 +1927,18 @@ bool llama_model_loader::load_all_data(
+ 
+         size_t n_size = ggml_nbytes(cur);
+ 
+-        const bool from_mapping = use_mmap || lazy.has(cur);
++        if (loaded.count(cur)) {
++            size_done += n_size;
++            continue;
++        }
+ 
+-        if (from_mapping) {
++        uint8_t * data = nullptr;
++        ggml_backend_buffer_t buf_mmap = nullptr;
++        if (use_mmap || lazy.has(cur)) {
+             const auto & mapping = mappings.at(weight->idx);
+-            uint8_t * data = (uint8_t *) mapping->addr() + weight->offs;
++            data = (uint8_t *) mapping->addr() + weight->offs;
+ 
+             // the tensors of a file can be spread across several buffers - find the one containing this tensor's data
+-            ggml_backend_buffer_t buf_mmap = nullptr;
+             for (const auto & buf : bufs) {
+                 const uint8_t * base = (const uint8_t *) ggml_backend_buffer_get_base(buf);
+                 if (base && base <= data && data + n_size <= base + ggml_backend_buffer_get_size(buf)) {
+@@ -1896,7 +1946,12 @@ bool llama_model_loader::load_all_data(
+                     break;
+                 }
+             }
++        }
+ 
++        // a tensor with a buffer of its own is copied anyway: large reads from the file are much faster than faulting the mapping in page by page
++        const bool from_mapping = buf_mmap || lazy.has(cur);
++
++        if (from_mapping) {
+             if (check_tensors) {
+                 validation_result.emplace_back(std::async(std::launch::async, [cur, data, n_size] {
+                     return std::make_pair(cur, ggml_validate_row_data(cur->type, data, n_size));
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index e2db739..db3d9aa 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -117,6 +117,7 @@ struct llama_model_loader {
+     } lazy;
+ 
+     llama_files files;
++    std::vector<std::string> file_names; // empty for a model opened from a FILE pointer, used to read with several handles
+     llama_ftype ftype;
+     llama_fver  fver;
+ 
